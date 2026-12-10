@@ -14,7 +14,7 @@ import { fmt, totalOf } from '@/lib/format';
 import { SHARE_ID_RE, type StoredShare } from '@/lib/share';
 
 const getShare = createServerFn({ method: 'GET' })
-  .inputValidator((id: string) => id)
+  .validator((id: string) => id)
   .handler(async ({ data: id }): Promise<StoredShare | null> => {
     if (!SHARE_ID_RE.test(id)) return null;
     return await env.SHARES.get<StoredShare>(`share:${id}`, 'json');
