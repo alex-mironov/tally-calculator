@@ -288,7 +288,7 @@ extension CalculatorScreen {
           toastCapsule(toast)
             .glassEffectTransition(.materialize)
             .padding(.bottom, Space.s3)
-            .transition(.opacity.combined(with: .offset(y: Space.s1)))
+            .transition(.rise)
         }
       }
     }

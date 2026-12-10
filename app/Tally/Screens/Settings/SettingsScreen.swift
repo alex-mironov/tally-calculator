@@ -107,13 +107,20 @@ struct SettingsScreen: View {
             .fill(Color(hex: scheme.swatch))
             .frame(width: 40, height: 40)
             .overlay {
-              if on {
-                // White on the one dark swatch, near-black on the light ones,
-                // as the design's swatch set does.
-                Image(systemName: "checkmark")
-                  .font(.system(size: 15, weight: .bold))
-                  .foregroundStyle(Color(hex: scheme.isDark ? "#ffffff" : "#111111"))
+              ZStack {
+                if on {
+                  // White on the one dark swatch, near-black on the light ones,
+                  // as the design's swatch set does.
+                  Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color(hex: scheme.isDark ? "#ffffff" : "#111111"))
+                    .transition(.symbolEffect(.drawOn))
+                }
               }
+              // The tick draws itself on, as the copied toast's does. Scoped
+              // to the tick: the scheme it picks repaints the app in the
+              // frame, and must not be swept into this.
+              .animation(Motion.flip, value: on)
             }
             .overlay {
               // The selected ring sits 4pt outside the 40pt swatch, so its

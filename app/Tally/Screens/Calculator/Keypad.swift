@@ -76,14 +76,14 @@ struct Keypad: View, Equatable {
     ZStack(alignment: .bottom) {
       if referencing {
         row(Key.linkBar)
-          .transition(.opacity.combined(with: .offset(y: Space.s1)))
+          .transition(.rise)
       } else {
         VStack(spacing: Space.s2) {
           ForEach(Array(Key.rows(brackets: brackets).enumerated()), id: \.offset) { _, keys in
             row(keys)
           }
         }
-        .transition(.opacity.combined(with: .offset(y: Space.s1)))
+        .transition(.rise)
       }
     }
     // The keys are fixed-height; the labels grow with the user's text size only

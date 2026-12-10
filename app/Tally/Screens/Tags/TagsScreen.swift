@@ -234,7 +234,7 @@ struct TagsScreen: View {
             Image(systemName: "checkmark")
               .fontWeight(.semibold)
               .foregroundStyle(t.accentInk)
-              .transition(.scale(scale: 0.6).combined(with: .opacity))
+              .transition(.pop)
           }
         }
         .contentShape(.rect)

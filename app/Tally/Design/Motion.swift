@@ -92,6 +92,17 @@ enum Motion {
   static let toastOut = Animation.smooth(duration: 0.2)
 }
 
+// The shapes things arrive and leave in, named for the same reason the curves
+// are: a combination written out at a call site is a second vocabulary.
+extension AnyTransition {
+  /// Fading in from a step below, and back down on the way out: a row of keys
+  /// trading places with another, a toast settling above the dock.
+  static var rise: AnyTransition { .opacity.combined(with: .offset(y: Space.s1)) }
+
+  /// A small mark growing into place: the tick on a link or a chosen tag.
+  static var pop: AnyTransition { .scale(scale: 0.6).combined(with: .opacity) }
+}
+
 extension Transaction {
   /// The change is a keystroke's, and lands without animation (see the header).
   @Entry var typing = false

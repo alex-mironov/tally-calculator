@@ -466,7 +466,7 @@ extension EntryRow {
         .frame(width: circleSize, height: circleSize)
         .background(linked ? t.cta : t.chip, in: .circle)
         .contentTransition(.symbolEffect(.replace))
-        .transition(.scale(scale: 0.6).combined(with: .opacity))
+        .transition(.pop)
     }
 
     // MARK: - Speech
