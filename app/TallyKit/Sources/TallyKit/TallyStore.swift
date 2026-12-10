@@ -589,6 +589,34 @@ public final class TallyStore {
     swapTab()
   }
 
+  /**
+   Open on a clean tab: what a launch does, once the store has loaded.
+
+   A launch is the only time this runs. Coming back from the background is the
+   same process picking up where it left off — a hop to Messages to copy a
+   number must find the sum as it was — so nothing here is tied to the scene
+   going active. Whatever was on screen is filed by `newTab` (named for the day
+   if it had no name), so it is one tap away in Saved.
+
+   Left alone:
+   - a tab that is already clean, so a launch writes nothing to iCloud for it;
+   - the sample a fresh install opens on, until it has been touched. It is
+     never written until then, so a live list with nothing on disk behind it
+     is the seed — and filing it would put a tab the user never made in Saved.
+   */
+  public func startFresh() {
+    guard hydrated, !startedFresh else { return }
+    startedFresh = true
+    guard activeID != nil || !entries.isEmpty,
+      storage.string(for: .entries) != nil
+    else { return }
+    newTab()
+  }
+
+  /// Once per process: a second load (another window's) must not clear a tab
+  /// the user has started since.
+  private var startedFresh = false
+
   public func deleteTab(id: String) {
     rawTabs.removeAll { $0.id == id }
     if id == activeID {

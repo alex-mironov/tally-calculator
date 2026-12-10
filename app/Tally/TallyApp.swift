@@ -25,7 +25,12 @@ struct TallyApp: App {
         // One call, and every sheet, menu, alert and bar in the app draws in
         // the app's palette rather than the system's. See Theme.swift.
         .tallyTheme(theme)
-        .task { store.load() }
+        // A launch opens on a clean tab (the last one is filed in Saved);
+        // returning from the background does not, so it resumes as it was.
+        .task {
+          store.load()
+          store.startFresh()
+        }
         .onOpenURL { url in
           guard let id = Self.shareID(from: url) else { return }
           pendingShare = id

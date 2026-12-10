@@ -245,6 +245,66 @@ struct StoreTests {
     #expect(relaunched.tabs.first { $0.id == x }?.entries.map(\.id) == ["e1"])
   }
 
+  // MARK: - Launch
+
+  @Test("a launch opens on a clean tab, with the one left behind filed in Saved")
+  func launchStartsFresh() {
+    let (store, backing) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 3), Entry(id: "e2", value: 4)])
+
+    let relaunched = TallyStore(storage: Storage(local: backing), seeded: false)
+    relaunched.load()
+    let epoch = relaunched.tabEpoch
+    relaunched.startFresh()
+    #expect(relaunched.entries.isEmpty)
+    #expect(relaunched.activeID == nil)
+    #expect(relaunched.tabEpoch != epoch)  // the draft line resets with it
+    #expect(relaunched.tabs.count == 1)
+    #expect(relaunched.tabs[0].entries.map(\.id) == ["e1", "e2"])
+
+    // Only once per process: a tab started since is not cleared again.
+    relaunched.append(Entry(id: "e9", value: 9))
+    relaunched.startFresh()
+    #expect(relaunched.entries.map(\.id) == ["e9"])
+  }
+
+  @Test("a launch leaves a saved tab's edits in it, and opens on a clean one")
+  func launchFromSavedTab() {
+    let (store, backing) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "Trip")
+    let trip = store.activeID!
+    store.append(Entry(id: "e2", value: 2))
+
+    let relaunched = TallyStore(storage: Storage(local: backing), seeded: false)
+    relaunched.load()
+    relaunched.startFresh()
+    #expect(relaunched.activeID == nil)
+    #expect(relaunched.entries.isEmpty)
+    #expect(relaunched.tabs.map(\.id) == [trip])
+    #expect(relaunched.tabs[0].entries.map(\.id) == ["e1", "e2"])
+  }
+
+  @Test("a launch on a clean tab writes nothing")
+  func launchOnCleanTab() {
+    let (store, backing) = makeStore()
+    store.setEntries([])
+    let before = backing.values
+
+    let relaunched = TallyStore(storage: Storage(local: backing), seeded: false)
+    relaunched.load()
+    relaunched.startFresh()
+    #expect(backing.values == before)
+  }
+
+  @Test("a fresh install keeps its sample tab rather than filing it")
+  func launchKeepsTheSeed() {
+    let (store, _) = makeStore(seedEntries: true)
+    store.startFresh()
+    #expect(store.entries.count == TallyStore.seed().count)
+    #expect(store.tabs.isEmpty)
+  }
+
   @Test("opening a tab is a no-op when it is already open")
   func openingActiveIsNoop() {
     let (store, _) = makeStore()
