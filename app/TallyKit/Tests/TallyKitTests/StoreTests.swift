@@ -12,6 +12,7 @@
 //   · the active tab's live edits are folded into `tabs` on read
 //   · leaving a tab never loses it
 //   · an older build's config cannot repaint a scheme the user chose
+//   · the open tab is each device's own; only the archive is shared
 import Foundation
 import Testing
 
@@ -473,35 +474,118 @@ struct StoreTests {
     #expect(b.catalog == ["One"], "de-duped case-insensitively, first spelling kept")
   }
 
-  @Test("a config that never mentions activeId must not close the open tab")
-  func partialConfigKeepsActiveTab() {
+  @Test("the open tab carries over from an older build's config, once")
+  func liveTabMigratesFromConfig() {
     let tabs = [Tab(id: "t1", name: "March", entries: [], savedAt: 1)]
-    let (store, _) = makeStore([
+    let (store, backing) = makeStore([
       .tabs: json(tabs),
       .config: #"{"activeId":"t1"}"#,
     ])
     #expect(store.activeID == "t1")
 
-    // A later push carrying only a theme change leaves the tab open.
-    store.apply(.config, ##"{"themeMode":"light","accent":"#156cdd"}"##)
+    // Pushes from an older build switching tabs elsewhere leave it alone…
+    store.apply(.config, ##"{"themeMode":"light","accent":"#156cdd","activeId":null}"##)
     #expect(store.scheme.id == .paper)
     #expect(store.activeID == "t1")
 
-    // An explicit null, though, is a value and does close it.
-    store.apply(.config, #"{"activeId":null}"#)
-    #expect(store.activeID == nil)
+    // …and once `tally:live` exists, it is what a launch reads.
+    store.newTab()
+    let (reloaded, _) = makeStore(reloading(backing))
+    #expect(reloaded.activeID == nil)
   }
 
-  @Test("the config document writes activeId as null, not as an absent key")
-  func configWritesExplicitNull() throws {
-    let doc = ConfigDocument(
-      themeMode: .light, accent: "#156cdd", showExpr: true, showTotal: true,
-      activeId: nil, tabName: "", tags: [])
-    let obj =
-      try JSONSerialization.jsonObject(with: JSONEncoder().encode(doc)) as! [String: Any]
-    #expect(obj.keys.contains("activeId"))
-    #expect(obj["activeId"] is NSNull)
+  @Test("the config document no longer says which tab is open")
+  func configLeavesTheLiveTabOut() throws {
+    let (store, backing) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "One")
+    store.setShowTotal(false)
+    let raw = try #require(backing.values[StorageKey.config.rawValue])
+    let obj = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+    // Absent, not null: an older build reads null as "close the open tab".
+    #expect(!obj.keys.contains("activeId"))
+    #expect(!obj.keys.contains("tabName") && !obj.keys.contains("tags"))
     #expect(!obj.keys.contains("tag"), "the legacy singular is never written")
+    #expect(backing.values[StorageKey.live.rawValue]?.contains(store.activeID!) == true)
+  }
+
+  // MARK: - Two devices
+
+  /// Two devices on one iCloud account: each with its own cache, one cloud.
+  private func twoDevices() -> (TallyStore, TallyStore, MemoryStore, MemoryStore) {
+    let cloud = MemoryStore()
+    let local = MemoryStore()
+    let a = TallyStore(storage: Storage(local: MemoryStore(), cloud: cloud), seeded: false)
+    let b = TallyStore(storage: Storage(local: local, cloud: cloud), seeded: false)
+    a.load()
+    b.load()
+    return (a, b, cloud, local)
+  }
+
+  @Test("the open tab and its lines never reach iCloud")
+  func liveTabStaysOnDevice() {
+    let (a, _, cloud, _) = twoDevices()
+    a.setEntries([Entry(id: "e1", value: 1)])
+    a.saveDraft(name: "One")
+    #expect(cloud.values[StorageKey.entries.rawValue] == nil)
+    #expect(cloud.values[StorageKey.live.rawValue] == nil)
+    #expect(cloud.values[StorageKey.tabs.rawValue] != nil, "the archive is shared")
+  }
+
+  @Test("a launch on one device leaves the tab open on another alone")
+  func launchElsewhereKeepsTheTab() {
+    let (a, b, cloud, local) = twoDevices()
+    b.setEntries([Entry(id: "e1", value: 4), Entry(id: "e2", value: 5)])
+    a.setEntries([Entry(id: "e3", value: 9)])
+    a.startFresh()  // files A's tab, pushing the archive
+
+    b.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])
+    #expect(b.entries.map(\.id) == ["e1", "e2"])
+
+    // And B's lines are still there after B is relaunched — before its own
+    // launch files them.
+    let relaunched = TallyStore(storage: Storage(local: local, cloud: cloud), seeded: false)
+    relaunched.load()
+    #expect(relaunched.entries.map(\.id) == ["e1", "e2"])
+  }
+
+  @Test("a saved tab open on both devices follows the other's edits")
+  func sharedTabFollowsEdits() throws {
+    let (a, b, cloud, _) = twoDevices()
+    a.setEntries([Entry(id: "e1", value: 1)])
+    a.saveDraft(name: "Trip")
+    let trip = try #require(a.activeID)
+    b.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])
+    b.openTab(id: trip)
+
+    a.append(Entry(id: "e2", value: 2))
+    a.setTabName("Lisbon")
+    let epoch = b.tabEpoch
+    b.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])
+    #expect(b.entries.map(\.id) == ["e1", "e2"])
+    #expect(b.tabName == "Lisbon")
+    #expect(b.tabEpoch == epoch, "same tab: the editor is not reset")
+
+    // B's next edit builds on A's rather than writing its old copy back.
+    b.append(Entry(id: "e3", value: 3))
+    a.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])
+    #expect(a.entries.map(\.id) == ["e1", "e2", "e3"])
+  }
+
+  @Test("a tab deleted on another device keeps its lines where it is open")
+  func deletedElsewhereKeepsLines() throws {
+    let (a, b, cloud, _) = twoDevices()
+    a.setEntries([Entry(id: "e1", value: 1)])
+    a.saveDraft(name: "Trip")
+    let trip = try #require(a.activeID)
+    b.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])
+    b.openTab(id: trip)
+
+    a.deleteTab(id: trip)
+    b.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])
+    #expect(b.activeID == nil)
+    #expect(b.entries.map(\.id) == ["e1"])
+    #expect(b.tabs.isEmpty)
   }
 
   @Test("a change pushed from another device is folded in the same way")
@@ -668,13 +752,26 @@ struct StorageTests {
     #expect(cloud.values[StorageKey.catalog.rawValue] == nil)
   }
 
-  @Test("the keys are the ones older builds wrote, plus the scheme")
+  @Test("the device-local keys stay off iCloud, both ways")
+  func deviceLocalKeys() {
+    let local = MemoryStore()
+    let cloud = MemoryStore([StorageKey.entries.rawValue: "another device's"])
+    let storage = Storage(local: local, cloud: cloud)
+    #expect(storage.string(for: .entries) == nil, "an older build's copy is not read")
+    storage.set("mine", for: .live)
+    #expect(local.values[StorageKey.live.rawValue] == "mine")
+    #expect(cloud.values[StorageKey.live.rawValue] == nil)
+    #expect(StorageKey.allCases.filter(\.isDeviceLocal) == [.entries, .live])
+  }
+
+  @Test("the keys are the ones older builds wrote, plus the scheme and the live tab")
   func keyNamesAreACompatibilitySurface() {
     #expect(StorageKey.entries.rawValue == "tally:entries")
     #expect(StorageKey.tabs.rawValue == "tally:tabs")
     #expect(StorageKey.catalog.rawValue == "tally:tagcatalog")
     #expect(StorageKey.config.rawValue == "tally:config")
     #expect(StorageKey.scheme.rawValue == "tally:scheme")
-    #expect(StorageKey.allCases.count == 5)
+    #expect(StorageKey.live.rawValue == "tally:live")
+    #expect(StorageKey.allCases.count == 6)
   }
 }

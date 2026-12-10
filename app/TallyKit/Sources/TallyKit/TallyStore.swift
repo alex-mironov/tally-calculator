@@ -155,6 +155,7 @@ public final class TallyStore {
     let stored = storage.all()
     for key in StorageKey.allCases { apply(key, stored[key]) }
     hydrated = true
+    reconcileActive()
 
     storage.observeExternalChanges { [weak self] changed in
       guard let self else { return }
@@ -188,6 +189,9 @@ public final class TallyStore {
       guard let list = try? decoder.decode([Tab].self, from: data) else { return }
       list.forEach { syncIDCounter($0.entries) }
       rawTabs = list
+      // A push: the open tab may have been edited or deleted elsewhere. (The
+      // load reconciles once everything is in.)
+      if hydrated { reconcileActive() }
 
     case .catalog:
       guard let names = try? decoder.decode(CatalogDocument.self, from: data).names,
@@ -207,10 +211,22 @@ public final class TallyStore {
       // Absent is not "off": an older build writing the document back without
       // the key must not switch it off here.
       if let v = c.bracketsKey { bracketsKey = v }
+      // Which tab is open used to live here, synced, so a launch on one
+      // device cleared the tab open on another. It is `tally:live` now, on the
+      // device; this is read only at load, to carry it over the first time,
+      // and `tally:live` (hydrated after) overrides it once it exists. A push
+      // — an older build switching tabs on another device — never touches it.
+      guard !hydrated else { return }
       if c.hasActiveIDKey { activeID = c.activeId }
       if let name = c.tabName { tabName = name }
       if let t = c.tags { tags = t }
       else if let legacy = c.tag, !legacy.isEmpty { tags = [legacy] }
+
+    case .live:
+      guard let l = try? decoder.decode(LiveDocument.self, from: data) else { return }
+      activeID = l.activeId
+      tabName = l.tabName
+      tags = l.tags
 
     case .scheme:
       // An id this build does not know (a scheme added later) is left alone,
@@ -249,8 +265,41 @@ public final class TallyStore {
         themeMode: chosen ? scheme.legacyMode : (configMode ?? scheme.legacyMode),
         accent: chosen ? scheme.legacyAccent.accent : (configAccent ?? scheme.legacyAccent.accent),
         showExpr: showExpr, showTotal: showTotal, bracketsKey: bracketsKey,
-        activeId: activeID, tabName: tabName, tags: tags),
+        activeId: nil, tabName: nil, tags: nil),
       to: .config)
+  }
+
+  /// Which tab is open on this device. Never synced; see `Storage`.
+  private func saveLive() {
+    write(LiveDocument(activeId: activeID, tabName: tabName, tags: tags), to: .live)
+  }
+
+  /**
+   Square the open tab with the archive: after a load, and after another
+   device's push to `tally:tabs`.
+
+   Each device has its own open tab, but a *saved* tab can be open on two at
+   once. Its live copy here then takes the archive's, which is never older:
+   every edit made here was folded into the archive as it was made. Without
+   this, the next edit here wrote the stale copy back over the other device's.
+
+   If the tab was deleted elsewhere its lines stay, as an unsaved tab, so
+   nothing half-typed here is lost; the next launch files them under the day.
+   */
+  private func reconcileActive() {
+    guard let id = activeID else { return }
+    guard let tb = rawTabs.first(where: { $0.id == id }) else {
+      activeID = nil
+      saveLive()
+      return
+    }
+    guard tb.entries != entries || tb.name != tabName || tb.resolvedTags != tags else { return }
+    tabName = tb.name
+    tags = tb.resolvedTags
+    // Not `setEntries`: that would write the archive straight back to iCloud.
+    entries = pipeline(from: entries, to: tb.entries)
+    saveEntries()
+    saveLive()
   }
 
   /**
@@ -422,13 +471,13 @@ public final class TallyStore {
 
   public func setTabName(_ name: String) {
     tabName = name
-    saveConfig()
+    saveLive()
     saveTabs()
   }
 
   public func setTags(_ next: [String]) {
     tags = next
-    saveConfig()
+    saveLive()
     saveTabs()
   }
 
@@ -474,7 +523,7 @@ public final class TallyStore {
     }
     tags.removeAll { $0 == name }
     saveCatalog()
-    saveConfig()
+    saveLive()
     saveTabs()
   }
 
@@ -490,7 +539,7 @@ public final class TallyStore {
     }
     tags = rename(tags)
     saveCatalog()
-    saveConfig()
+    saveLive()
     saveTabs()
   }
 
@@ -528,7 +577,7 @@ public final class TallyStore {
     activeID = id
     tabName = name
     tags = nextTags
-    saveConfig()
+    saveLive()
     saveTabs()
   }
 
@@ -554,7 +603,7 @@ public final class TallyStore {
    The tab being opened becomes the active one *before* its lines go live.
    The live save folds the live list into whichever tab `activeID` names, and
    while it still named the tab being left, opening X from Y wrote X's lines
-   over Y on disk. Nothing saved the config either, so after a relaunch the
+   over Y on disk. Nothing saved which tab was open either, so after a relaunch the
    app came back on Y — holding X's lines, with Y's own gone. In memory all was
    well, which is why it only showed after the app had been killed.
    */
@@ -565,14 +614,14 @@ public final class TallyStore {
     tabName = tb.name
     tags = tb.resolvedTags
     setEntries(tb.entries)  // saves the archive, the tab left behind included
-    saveConfig()
+    saveLive()
     swapTab()
   }
 
   /**
    Start a fresh, unsaved tab. As with `openTab`, the tab being left stops
    being the active one before the live list empties: otherwise the live save
-   wrote the empty list over it, and — with the config unsaved, still naming
+   wrote the empty list over it, and — with `tally:live` unsaved, still naming
    it — the first line typed on the new tab came back after a relaunch as that
    saved tab's only line.
    */
@@ -585,7 +634,7 @@ public final class TallyStore {
     // An unsaved tab's live saves leave the archive alone (`saveLiveTab`), so
     // the fold of the tab just left, and the switch itself, are saved here.
     saveTabs()
-    saveConfig()
+    saveLive()
     swapTab()
   }
 
@@ -599,7 +648,7 @@ public final class TallyStore {
    if it had no name), so it is one tap away in Saved.
 
    Left alone:
-   - a tab that is already clean, so a launch writes nothing to iCloud for it;
+   - a tab that is already clean, so a launch writes nothing for it;
    - the sample a fresh install opens on, until it has been touched. It is
      never written until then, so a live list with nothing on disk behind it
      is the seed — and filing it would put a tab the user never made in Saved.
@@ -626,7 +675,7 @@ public final class TallyStore {
       tags = []
       swapTab()
     }
-    saveConfig()
+    saveLive()
     saveTabs()
   }
 
@@ -662,7 +711,7 @@ public final class TallyStore {
     setEntries(localised)
     swapTab()
     saveCatalog()
-    saveConfig()
+    saveLive()
     saveTabs()
     return id
   }
@@ -702,7 +751,15 @@ public final class TallyStore {
 // MARK: - Persisted documents
 //
 // These mirror what the React Native build writes, exactly. See Models.swift on
-// why that matters.
+// why that matters. `tally:live` is the exception: this build's own, and it
+// never leaves the device.
+
+/// `tally:live` — which tab is open on this device, with its name and tags.
+struct LiveDocument: Codable, Equatable {
+  var activeId: String?
+  var tabName: String
+  var tags: [String]
+}
 
 /// `tally:tagcatalog` — stored as `[{ name }]`, tolerating a bare string array.
 struct CatalogDocument: Decodable {
@@ -729,7 +786,8 @@ struct CatalogDocument: Decodable {
   private struct AnyCodable: Decodable {}
 }
 
-/// `tally:config` — preferences plus which tab is open.
+/// `tally:config` — preferences, plus (from builds before `tally:live`) which
+/// tab is open. This build reads that part once, at load, and never writes it.
 struct ConfigDocument: Codable {
   var themeMode: ThemeMode?
   var accent: String?
@@ -789,9 +847,9 @@ struct ConfigDocument: Codable {
     try c.encodeIfPresent(showExpr, forKey: .showExpr)
     try c.encodeIfPresent(showTotal, forKey: .showTotal)
     try c.encodeIfPresent(bracketsKey, forKey: .bracketsKey)
-    // Explicitly, including null — "no tab is open" is a value the original
-    // writes, not an absence.
-    try c.encode(activeId, forKey: .activeId)
+    // Absent, never null, when no tab is given: an older build reads a null as
+    // "close the open tab", and this build never writes one (see `saveConfig`).
+    try c.encodeIfPresent(activeId, forKey: .activeId)
     try c.encodeIfPresent(tabName, forKey: .tabName)
     try c.encodeIfPresent(tags, forKey: .tags)
     // `tag` is never written; it only ever arrives from an older build.

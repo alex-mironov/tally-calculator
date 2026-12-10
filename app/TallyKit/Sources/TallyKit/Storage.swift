@@ -21,6 +21,14 @@
 // rather than a field in `tally:config` for exactly that reason: an older build
 // re-encodes the whole config document on every write, and would silently drop
 // a field it has never heard of.
+//
+// ── What stays on the device ────────────────────────────────────────────────
+// The open tab is each device's own: `tally:entries` (its lines) and
+// `tally:live` (which saved tab it is, its name and tags) never go to iCloud,
+// and pushes for them are ignored. Opening the app on an iPad must not file
+// away the sum half-typed on the iPhone. What *is* shared is the archive: a
+// saved tab open on one device still follows edits made to it on another,
+// through `tally:tabs` (see `TallyStore.reconcileActive`).
 import Foundation
 
 /// The documents the app persists. Named here so nothing else has to spell
@@ -32,6 +40,11 @@ public enum StorageKey: String, CaseIterable, Sendable {
   case config = "tally:config"
   /// The colour scheme, as a JSON string (`"sand"`). See the header.
   case scheme = "tally:scheme"
+  /// Which tab is open on this device, and its name and tags. Device-local.
+  case live = "tally:live"
+
+  /// Kept on this device only: never read from iCloud or written to it.
+  public var isDeviceLocal: Bool { self == .entries || self == .live }
 }
 
 /// The narrow slice of a key-value store this app needs. Two implementations
@@ -85,8 +98,9 @@ public final class Storage {
   // MARK: - Reading
 
   /// One key, preferring iCloud and mirroring what it finds back into the cache.
+  /// A device-local key is read from the cache alone.
   public func string(for key: StorageKey) -> String? {
-    if let cloud, let value = cloud.string(forKey: key.rawValue) {
+    if let cloud, !key.isDeviceLocal, let value = cloud.string(forKey: key.rawValue) {
       local.set(value, forKey: key.rawValue)
       return value
     }
@@ -104,15 +118,18 @@ public final class Storage {
 
   // MARK: - Writing
 
-  /// Write-through: the local cache first, then iCloud.
+  /// Write-through: the local cache first, then iCloud. A device-local key
+  /// stops at the cache.
   public func set(_ value: String, for key: StorageKey) {
     local.set(value, forKey: key.rawValue)
+    guard !key.isDeviceLocal else { return }
     cloud?.set(value, forKey: key.rawValue)
     cloud?.synchronize()
   }
 
   public func remove(_ key: StorageKey) {
     local.removeObject(forKey: key.rawValue)
+    guard !key.isDeviceLocal else { return }
     cloud?.removeObject(forKey: key.rawValue)
     cloud?.synchronize()
   }
@@ -124,7 +141,8 @@ public final class Storage {
 
    `handler` receives the keys iCloud says changed — or all of them, when it
    doesn't say (an initial sync, or a quota/account change), which matches what
-   the React Native build did with the same notification.
+   the React Native build did with the same notification. Never a device-local
+   key: an older build still writes those to iCloud, and this one ignores them.
 
    Only one subscription is kept; the store is the only subscriber.
    */
@@ -140,9 +158,9 @@ public final class Storage {
     ) { note in
       let names = note.userInfo?[NSUbiquitousKeyValueStoreChangedKeysKey] as? [String] ?? []
       let changed =
-        names.isEmpty
+        (names.isEmpty
         ? StorageKey.allCases
-        : names.compactMap(StorageKey.init(rawValue:))
+        : names.compactMap(StorageKey.init(rawValue:))).filter { !$0.isDeviceLocal }
       guard !changed.isEmpty else { return }
       MainActor.assumeIsolated { handler(changed) }
     }
