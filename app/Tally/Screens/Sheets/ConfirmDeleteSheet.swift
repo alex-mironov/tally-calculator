@@ -34,7 +34,7 @@ struct ConfirmDeleteSheet: View {
     let s = t.sheet
 
     VStack(alignment: .leading, spacing: Space.s3) {
-      (Text("Delete ") + badge(position, in: s) + Text(" \(entry.note.isEmpty ? "line" : entry.note)?"))
+      Text("Delete \(badge(position, in: s)) \(entry.note.isEmpty ? "line" : entry.note)?")
         .tallyFont(TallyFont.textSemi, 20)
         .foregroundStyle(s.ink)
         .fixedSize(horizontal: false, vertical: true)
@@ -94,9 +94,9 @@ struct ConfirmDeleteSheet: View {
     // An unnamed line has only its number to go by, which the badge already
     // is — "linked in line ⑨", rather than the design's "⑨ another line".
     guard !only.entry.note.isEmpty else {
-      return Text("It’s linked in line ") + badge(only.position, in: s) + rest
+      return Text("It’s linked in line \(badge(only.position, in: s))\(rest)")
     }
-    return Text("It’s linked in ") + badge(only.position, in: s) + Text(" \(only.entry.note)") + rest
+    return Text("It’s linked in \(badge(only.position, in: s)) \(only.entry.note)\(rest)")
   }
 
   /**

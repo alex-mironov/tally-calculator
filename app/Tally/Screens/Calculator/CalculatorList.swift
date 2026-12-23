@@ -106,6 +106,25 @@ extension CalculatorScreen {
           guard let id else { return }
           withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(id, anchor: .bottom) }
         }
+        // ↵ in link mode commits *and* ends the mode, so the full pad is back
+        // in the same update and the list loses ~200pt of height. The scroll
+        // above is asked for while the list is still its taller self — where
+        // the new line is already in view, so it is a no-op — and the line
+        // then sat behind the dock. So a list that gets shorter while a line
+        // is still fresh brings it into view again, against the height it now
+        // has. Only shorter: a list growing (the keys being stowed) hides
+        // nothing.
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { old, new in
+          guard new < old, let id = justAddedID else { return }
+          // A turn of the run loop later: SwiftUI knows the new height here,
+          // but the scroll view behind the List takes it when this update is
+          // committed, and until then a scroll is still worked out against
+          // the old one.
+          Task {
+            guard justAddedID == id else { return }
+            withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(id, anchor: .bottom) }
+          }
+        }
       }
     }
   }

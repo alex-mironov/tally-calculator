@@ -109,9 +109,15 @@ platform :ios do
     cert_sha1 = profile_certificate_sha1(ENV.fetch("sigh_#{APP_IDENTIFIER}_appstore_profile-path"))
 
     # The generated project uses automatic signing (it is what a developer wants
-    # opening it locally) — switch this throwaway copy to the match profile.
+    # opening it locally) — switch the Release configuration to the match
+    # profile. Release only: the project is not thrown away afterwards, it is
+    # the one Xcode opens next, and switching every configuration left Debug
+    # on the shipping bundle id — so a debug build shared the real app's
+    # iCloud container until someone ran `xcodegen` again (project.yml, on why
+    # Debug has an id of its own).
     update_code_signing_settings(
       path: XCODEPROJ,
+      build_configurations: ["Release"],
       use_automatic_signing: false,
       team_id: CredentialsManager::AppfileConfig.try_fetch_value(:team_id),
       bundle_identifier: APP_IDENTIFIER,
