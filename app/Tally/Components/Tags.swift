@@ -53,6 +53,8 @@ struct TagChip: View {
  */
 struct TagFilterBar: View {
   let tabs: [TallyKit.Tab]
+  /// Tags on anything else filed in Saved: the sheets.
+  var others: [String] = []
   let catalog: [String]
   @Binding var active: String?
 
@@ -61,9 +63,10 @@ struct TagFilterBar: View {
   /// Tags in use: catalog order first, then any in use that the catalog no
   /// longer lists, so a tag still on a calculation can always be filtered to.
   private var inUse: [String] {
-    let used = Set(tabs.flatMap(\.resolvedTags))
+    let all = tabs.flatMap(\.resolvedTags) + others
+    let used = Set(all)
     let known = catalog.filter(used.contains)
-    let stray = tabs.flatMap(\.resolvedTags).filter { !catalog.contains($0) }
+    let stray = all.filter { !catalog.contains($0) }
     var seen = Set<String>()
     return known + stray.filter { seen.insert($0).inserted }
   }

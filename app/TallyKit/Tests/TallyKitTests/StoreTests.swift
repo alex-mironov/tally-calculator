@@ -772,6 +772,7 @@ struct StorageTests {
     #expect(StorageKey.config.rawValue == "tally:config")
     #expect(StorageKey.scheme.rawValue == "tally:scheme")
     #expect(StorageKey.live.rawValue == "tally:live")
-    #expect(StorageKey.allCases.count == 6)
+    #expect(StorageKey.sheets.rawValue == "tally:sheets")
+    #expect(StorageKey.allCases.count == 7)
   }
 }

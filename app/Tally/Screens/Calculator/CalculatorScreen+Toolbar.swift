@@ -149,8 +149,10 @@ extension CalculatorScreen {
   }
 
   private var savedLabel: some View {
-    Label(
-      store.tabs.isEmpty ? "Saved calculations" : "Saved calculations (\(store.tabs.count))",
+    // Sheets are filed in Saved beside the calculations, and counted with them.
+    let filed = store.tabs.count + store.sheets.count
+    return Label(
+      filed == 0 ? "Saved calculations" : "Saved calculations (\(filed))",
       systemImage: "tray.full")
   }
 

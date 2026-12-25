@@ -64,6 +64,12 @@ public final class TallyStore {
     }
   }
 
+  // MARK: - Sheets
+
+  /// Tally Sheets (an experiment): the saved spreadsheets, filed in Saved
+  /// beside the tabs and sharing their tags. See Sheet.swift.
+  public private(set) var sheets: [Sheet] = []
+
   // MARK: - Tag catalog
 
   /// Seed catalog of known tag names, shared across every tab.
@@ -228,6 +234,13 @@ public final class TallyStore {
       tabName = l.tabName
       tags = l.tags
 
+    case .sheets:
+      guard let list = try? decoder.decode([Sheet].self, from: data) else { return }
+      // At launch, drop a sheet that was started and never typed in: the
+      // screen throws those away as it closes, and the app was killed before
+      // it could. Not on a push — there it may be open on the other device.
+      sheets = hydrated ? list : list.filter { !$0.isAbandoned }
+
     case .scheme:
       // An id this build does not know (a scheme added later) is left alone,
       // like any other unreadable document. A retired one maps onto its
@@ -251,6 +264,7 @@ public final class TallyStore {
   private func saveEntries() { write(entries, to: .entries) }
   private func saveTabs() { write(tabs, to: .tabs) }
   private func saveCatalog() { write(catalog.map(CatalogDocument.Item.init(name:)), to: .catalog) }
+  private func saveSheets() { write(sheets, to: .sheets) }
 
   /**
    `accent` and `themeMode` are written for older builds only — this one reads
@@ -522,6 +536,14 @@ public final class TallyStore {
       return next.count == tb.resolvedTags.count && tb.legacyTag == nil ? tb : tb.migrated(to: next)
     }
     tags.removeAll { $0 == name }
+    if sheets.contains(where: { $0.tags.contains(name) }) {
+      sheets = sheets.map { sh in
+        var sh = sh
+        sh.tags.removeAll { $0 == name }
+        return sh
+      }
+      saveSheets()
+    }
     saveCatalog()
     saveLive()
     saveTabs()
@@ -538,6 +560,14 @@ public final class TallyStore {
         ? tb.migrated(to: rename(tb.resolvedTags)) : tb
     }
     tags = rename(tags)
+    if sheets.contains(where: { $0.tags.contains(name) }) {
+      sheets = sheets.map { sh in
+        var sh = sh
+        sh.tags = rename(sh.tags)
+        return sh
+      }
+      saveSheets()
+    }
     saveCatalog()
     saveLive()
     saveTabs()
@@ -740,6 +770,84 @@ public final class TallyStore {
       }
       return out
     }
+  }
+
+  // MARK: - Sheets
+  //
+  // A sheet has no live copy the way a tab has: the screen works on its own
+  // copy and hands it back here as it changes, so "saving" is just this write.
+  // There is no Save step for the user either — a sheet is filed from the
+  // moment it has something in it.
+
+  public func sheet(id: String) -> Sheet? { sheets.first { $0.id == id } }
+
+  /// Start a sheet and file it. Left with nothing typed and no name, the
+  /// screen throws it away again on the way out (`discardSheetIfBlank`).
+  @discardableResult
+  public func newSheet() -> String {
+    let sheet = Sheet.blank(id: "s" + UUID().uuidString.lowercased(), savedAt: Self.now())
+    sheets.insert(sheet, at: 0)
+    saveSheets()
+    return sheet.id
+  }
+
+  /**
+   Write a sheet's grid back: its cells, its columns' settings and whether the
+   totals show. The name and the tags are not taken from `sheet` — they are
+   changed here, by `renameSheet` and `setTags(_:forSheet:)`, and the screen's
+   working copy may be older than either.
+
+   The date moves only when something actually changed: opening a sheet to
+   look must not send it to the top of Saved.
+   */
+  public func saveSheet(_ sheet: Sheet) {
+    // Gone from under the screen — deleted or dropped on another device while
+    // it was open here. What is being typed wins, so it is filed again.
+    guard sheets.contains(where: { $0.id == sheet.id }) else {
+      var filed = sheet
+      filed.savedAt = Self.now()
+      sheets.insert(filed, at: 0)
+      saveSheets()
+      return
+    }
+    updateSheet(id: sheet.id) {
+      $0.cells = sheet.cells
+      $0.columns = sheet.columns
+      $0.showTotals = sheet.showTotals
+    }
+  }
+
+  private func updateSheet(id: String, _ change: (inout Sheet) -> Void) {
+    guard let i = sheets.firstIndex(where: { $0.id == id }) else { return }
+    var next = sheets[i]
+    change(&next)
+    guard next != sheets[i] else { return }
+    next.savedAt = Self.now()
+    sheets[i] = next
+    saveSheets()
+  }
+
+  public func deleteSheet(id: String) {
+    guard sheets.contains(where: { $0.id == id }) else { return }
+    sheets.removeAll { $0.id == id }
+    saveSheets()
+  }
+
+  /// A new sheet nobody typed in is not worth a row in Saved.
+  public func discardSheetIfBlank(id: String) {
+    guard let sh = sheet(id: id), sh.isAbandoned else { return }
+    deleteSheet(id: id)
+  }
+
+  /// A blank name falls back to today's date, as a tab's does.
+  public func renameSheet(id: String, to raw: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = trimmed.isEmpty ? defaultTabName() : trimmed
+    updateSheet(id: id) { $0.name = name }
+  }
+
+  public func setTags(_ next: [String], forSheet id: String) {
+    updateSheet(id: id) { $0.tags = next }
   }
 
   private func swapTab() { tabEpoch += 1 }

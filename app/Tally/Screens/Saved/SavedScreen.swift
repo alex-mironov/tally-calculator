@@ -53,19 +53,25 @@ struct SavedScreen: View {
   @State private var tagging: TagTarget?
   /// The calculation waiting on "Delete “X”?".
   @State private var deleting: TallyKit.Tab?
+  /// The sheet waiting on the same question.
+  @State private var deletingSheet: Sheet?
+  /// The sheet being opened: pushed on a phone, a cover on an iPad.
+  @State private var openSheet: SheetLink?
+  @Environment(\.layoutMode) private var layout
 
   private var hasDraft: Bool { store.activeID == nil && !store.entries.isEmpty }
 
-  /// Newest first, then the search (name + tags) and the single tag filter.
-  private var list: [TallyKit.Tab] {
+  /// Calculations and sheets in one list: newest first, then the search (name
+  /// + tags) and the single tag filter.
+  private var list: [SavedItem] {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return store.tabs
+    return (store.tabs.map(SavedItem.tab) + store.sheets.map(SavedItem.sheet))
       .sorted { $0.savedAt > $1.savedAt }
-      .filter { tab in
-        let tags = tab.resolvedTags
+      .filter { item in
+        let tags = item.tags
         if let filter, !tags.contains(filter) { return false }
         guard !q.isEmpty else { return true }
-        return (tab.name + " " + tags.joined(separator: " ")).lowercased().contains(q)
+        return (item.name + " " + tags.joined(separator: " ")).lowercased().contains(q)
       }
   }
 
@@ -76,7 +82,9 @@ struct SavedScreen: View {
     VStack(spacing: 0) {
       // The quick filter, pinned above the list so it stays reachable however
       // far down you have scrolled.
-      TagFilterBar(tabs: store.tabs, catalog: store.catalog, active: $filter)
+      TagFilterBar(
+        tabs: store.tabs, others: store.sheets.flatMap(\.tags), catalog: store.catalog,
+        active: $filter)
 
       List {
         if hasDraft && filter == nil && query.isEmpty {
@@ -91,14 +99,24 @@ struct SavedScreen: View {
             .listSectionMargins(.horizontal, 0)
         } else {
           Section {
-            ForEach(list) { tab in
-              SavedRow(
-                tab: tab,
-                isOpen: tab.id == store.activeID,
-                onOpen: { open(tab) },
-                onDelete: { deleting = tab },
-                onEditTags: { tagging = .tab(tab.id) }
-              )
+            ForEach(list) { item in
+              switch item {
+              case .tab(let tab):
+                SavedRow(
+                  tab: tab,
+                  isOpen: tab.id == store.activeID,
+                  onOpen: { open(tab) },
+                  onDelete: { deleting = tab },
+                  onEditTags: { tagging = .tab(tab.id) }
+                )
+              case .sheet(let sheet):
+                SheetRow(
+                  sheet: sheet,
+                  onOpen: { openSheet = SheetLink(id: sheet.id) },
+                  onDelete: { deletingSheet = sheet },
+                  onEditTags: { tagging = .sheet(sheet.id) }
+                )
+              }
             }
           }
         }
@@ -115,13 +133,37 @@ struct SavedScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .modifier(SavedSearch(query: $query, inColumn: placement != .pushed))
     .toolbar {
+      // A native menu now that there are two things to start. A sheet opens
+      // on its empty grid with the caret in the first cell.
       ToolbarItem(placement: .topBarTrailing) {
-        Button("New calculation", systemImage: "plus") {
-          Haptic.tap.play()  // the same tick as the "+" on the tab
-          store.newTab()
-          finish()
+        Menu {
+          Button("Calculation", systemImage: "plus.forwardslash.minus") {
+            Haptic.tap.play()  // the same tick as the "+" on the tab
+            store.newTab()
+            finish()
+          }
+          Button("Sheet", systemImage: "tablecells") {
+            Haptic.tap.play()
+            openSheet = SheetLink(id: store.newSheet())
+          }
+        } label: {
+          Label("New", systemImage: "plus")
         }
       }
+    }
+    .modifier(SheetOpening(link: $openSheet, pushes: !layout.isPad && placement == .pushed))
+    .confirmationDialog(
+      deletingSheet.map { "Delete “\($0.name.isEmpty ? "New sheet" : $0.name)”?" } ?? "",
+      isPresented: Binding(get: { deletingSheet != nil }, set: { if !$0 { deletingSheet = nil } }),
+      titleVisibility: .visible,
+      presenting: deletingSheet
+    ) { sheet in
+      Button("Delete", role: .destructive) {
+        Haptic.impact.play()
+        withAnimation(Motion.surface) { store.deleteSheet(id: sheet.id) }
+      }
+    } message: { _ in
+      Text("This can’t be undone.")
     }
     .sheet(isPresented: $renameOpen) { RenameSheet(name: store.tabName) }
     .sheet(item: $tagging) { TagsSheet(target: $0) }
@@ -282,6 +324,68 @@ struct SavedScreen: View {
   private func delete(_ tab: TallyKit.Tab) {
     Haptic.impact.play()
     withAnimation(Motion.surface) { store.deleteTab(id: tab.id) }
+  }
+}
+
+/// One thing filed in Saved: a calculation or a sheet.
+private enum SavedItem: Identifiable {
+  case tab(TallyKit.Tab)
+  case sheet(Sheet)
+
+  var id: String {
+    switch self {
+    case .tab(let t): return t.id
+    case .sheet(let s): return s.id
+    }
+  }
+  var savedAt: Int {
+    switch self {
+    case .tab(let t): return t.savedAt
+    case .sheet(let s): return s.savedAt
+    }
+  }
+  var name: String {
+    switch self {
+    case .tab(let t): return t.name
+    case .sheet(let s): return s.name
+    }
+  }
+  var tags: [String] {
+    switch self {
+    case .tab(let t): return t.resolvedTags
+    case .sheet(let s): return s.tags
+    }
+  }
+}
+
+/// A sheet id that can drive a push or a cover.
+struct SheetLink: Identifiable, Hashable {
+  let id: String
+}
+
+/**
+ How a sheet opens from Saved. On a phone it is pushed, so back on a sheet
+ returns to the list. On an iPad the archive is a 320pt column or a panel, and
+ a grid pushed into either would be a spreadsheet in a letterbox — so there the
+ sheet takes the window, with a ✕ to come back.
+ */
+private struct SheetOpening: ViewModifier {
+  @Binding var link: SheetLink?
+  let pushes: Bool
+
+  @Environment(\.theme) private var t
+
+  func body(content: Content) -> some View {
+    if pushes {
+      content.navigationDestination(item: $link) { SheetScreen(id: $0.id) }
+    } else {
+      content.fullScreenCover(item: $link) { link in
+        NavigationStack {
+          SheetScreen(id: link.id) { self.link = nil }
+        }
+        .tallyTheme(t)
+      }
+    }
   }
 }
 

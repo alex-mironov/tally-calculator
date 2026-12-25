@@ -42,6 +42,9 @@ public enum StorageKey: String, CaseIterable, Sendable {
   case scheme = "tally:scheme"
   /// Which tab is open on this device, and its name and tags. Device-local.
   case live = "tally:live"
+  /// Tally Sheets (an experiment): the saved spreadsheets. A key of its own,
+  /// like `scheme`, so a build that has never heard of sheets leaves it alone.
+  case sheets = "tally:sheets"
 
   /// Kept on this device only: never read from iCloud or written to it.
   public var isDeviceLocal: Bool { self == .entries || self == .live }

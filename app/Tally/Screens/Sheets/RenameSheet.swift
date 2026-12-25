@@ -30,14 +30,20 @@ struct RenameSheet: View {
   @FocusState private var focused: Bool
 
   private let initialName: String
+  /// Naming something other than the calculation on the tab — a sheet. Given
+  /// the name as typed; what a blank one becomes is its to decide.
+  private let rename: ((String) -> Void)?
+  private let customTitle: String?
 
-  init(name: String) {
+  init(name: String, title: String? = nil, rename: ((String) -> Void)? = nil) {
     _name = State(initialValue: name)
     initialName = name
+    customTitle = title
+    self.rename = rename
   }
 
   /// A saved tab is renamed; an unsaved one is named, which also files it.
-  private var isSaved: Bool { store.activeID != nil }
+  private var isSaved: Bool { rename != nil || store.activeID != nil }
 
   /// Naming an unsaved tab files it, and an empty one has nothing to file —
   /// the store refuses to save a tab with no lines.
@@ -60,7 +66,7 @@ struct RenameSheet: View {
       .padding(.horizontal, Space.s4)
       .padding(.top, Space.s2)
       .frame(maxHeight: .infinity, alignment: .top)
-      .navigationTitle(isSaved ? "Rename" : "Name calculation")
+      .navigationTitle(customTitle ?? (isSaved ? "Rename" : "Name calculation"))
       .navigationBarTitleDisplayMode(.inline)
       // HIG "Sheets": dismiss on the leading edge, confirm on the trailing one.
       // The iOS 26 roles draw the ✕ and ✓ the design asks for, in the bar's
@@ -135,7 +141,9 @@ struct RenameSheet: View {
   private func commit() {
     guard canCommit else { return }
     Haptic.success.play()
-    if store.entries.isEmpty {
+    if let rename {
+      rename(name)
+    } else if store.entries.isEmpty {
       // A saved tab whose lines have all been deleted: the store will not
       // re-save it, but it can still be renamed.
       let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

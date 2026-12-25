@@ -16,6 +16,8 @@ enum Route: Hashable {
   case settings
   /// The tag catalog.
   case tags
+  /// A sheet (Tally Sheets), by id. Pushed from Saved on a phone.
+  case sheet(String)
 }
 
 extension View {
@@ -26,6 +28,7 @@ extension View {
       case .saved: SavedScreen()
       case .settings: SettingsScreen()
       case .tags: TagsScreen()
+      case .sheet(let id): SheetScreen(id: id)
       }
     }
   }

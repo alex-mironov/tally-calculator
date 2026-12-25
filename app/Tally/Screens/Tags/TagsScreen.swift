@@ -27,6 +27,8 @@ enum TagTarget: Hashable, Identifiable {
   /// an id to file them under.
   case current
   case tab(String)
+  /// A sheet (Tally Sheets), by id.
+  case sheet(String)
 
   var id: Self { self }
 }
@@ -57,6 +59,7 @@ struct TagsScreen: View {
     case nil: false
     case .current: true
     case .tab(let id): store.tabs.contains { $0.id == id }
+    case .sheet(let id): store.sheet(id: id) != nil
     }
   }
 
@@ -67,6 +70,7 @@ struct TagsScreen: View {
     case nil: []
     case .current: store.tags
     case .tab(let id): store.tabs.first { $0.id == id }?.resolvedTags ?? []
+    case .sheet(let id): store.sheet(id: id)?.tags ?? []
     }
   }
 
@@ -75,6 +79,7 @@ struct TagsScreen: View {
     case nil: break
     case .current: store.setTags(next)
     case .tab(let id): store.setTags(next, forTab: id)
+    case .sheet(let id): store.setTags(next, forSheet: id)
     }
   }
 
@@ -186,6 +191,9 @@ struct TagsScreen: View {
       var c: [String: Int] = [:]
       for tab in store.tabs {
         for name in tab.resolvedTags { c[name, default: 0] += 1 }
+      }
+      for sheet in store.sheets {
+        for name in sheet.tags { c[name, default: 0] += 1 }
       }
       counts = c
     }
