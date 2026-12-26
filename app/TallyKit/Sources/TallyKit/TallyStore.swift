@@ -90,6 +90,15 @@ public final class TallyStore {
    */
   @ObservationIgnored public var flushOpenSheet: (@MainActor () -> Void)?
 
+  /**
+   The open sheet as it was last stored, while it is missing from `sheets`: a
+   push from another device left it out, but it is still on screen here. It is
+   not put back on its own account — it was most likely deleted — but if it is
+   edited, named or tagged here it is filed again, and from this, so it comes
+   back with the name and tags it had.
+   */
+  private var missingSheet: Sheet?
+
   // MARK: - Tag catalog
 
   /// Seed catalog of known tag names, shared across every tab.
@@ -266,7 +275,13 @@ public final class TallyStore {
       // At launch, drop a sheet that was started and never typed in: leaving
       // it throws it away, and the app was killed before anyone did. Not on a
       // push — there it may be open on the other device.
-      sheets = hydrated ? list : list.filter { !$0.isAbandoned }
+      let next = hydrated ? list : list.filter { !$0.isAbandoned }
+      if hydrated, let id = openSheetID, !next.contains(where: { $0.id == id }) {
+        missingSheet = sheet(id: id)
+      } else {
+        missingSheet = nil
+      }
+      sheets = next
 
     case .scheme:
       // An id this build does not know (a scheme added later) is left alone,
@@ -573,6 +588,7 @@ public final class TallyStore {
       }
       saveSheets()
     }
+    missingSheet?.tags.removeAll { $0 == name }
     saveCatalog()
     saveLive()
     saveTabs()
@@ -597,6 +613,7 @@ public final class TallyStore {
       }
       saveSheets()
     }
+    if let missing = missingSheet { missingSheet?.tags = rename(missing.tags) }
     saveCatalog()
     saveLive()
     saveTabs()
@@ -850,11 +867,15 @@ public final class TallyStore {
   // MARK: - Sheets
   //
   // A sheet has no live copy the way a tab has: the screen works on its own
-  // copy and hands it back here as it changes, so "saving" is just this write.
+  // copy and hands it back here as it changes (`fileSheet`), and is told what
+  // the sheet came to if another device has changed it meanwhile.
   // There is no Save step for the user either — a sheet is filed from the
   // moment it has something in it.
 
-  public func sheet(id: String) -> Sheet? { sheets.first { $0.id == id } }
+  /// A filed sheet — or the open one, though a push has just left it out.
+  public func sheet(id: String) -> Sheet? {
+    sheets.first { $0.id == id } ?? (missingSheet?.id == id ? missingSheet : nil)
+  }
 
   /// Start a sheet and open it in the calculation's place, filing the
   /// calculation as `newTab` does. Left with nothing typed and no name, it is
@@ -889,7 +910,24 @@ public final class TallyStore {
     flushOpenSheet?()  // while the sheet is still the open one
     flushOpenSheet = nil
     openSheetID = nil
+    missingSheet = nil
     discardSheetIfBlank(id: id)
+  }
+
+  /**
+   File what the screen has done to a sheet since `base`, the grid it last
+   agreed with the store on, and say what the sheet is now.
+
+   Nothing done is nothing written. A caret can sit in a cell for days, and
+   writing its grid back as it left would put an old copy over another
+   device's edits, or bring back a sheet deleted there. What was done goes on
+   top of whatever has arrived since (`Sheet.merged`).
+   */
+  public func fileSheet(_ sheet: Sheet, since base: Sheet, caret: Sheet.Pos? = nil) -> Sheet.Merge {
+    let stored = self.sheet(id: sheet.id) ?? base
+    let out = sheet.merged(since: base, onto: stored, caret: caret)
+    if !out.sheet.hasSameGrid(as: stored) { saveSheet(out.sheet) }
+    return out
   }
 
   /**
@@ -903,12 +941,9 @@ public final class TallyStore {
    */
   public func saveSheet(_ sheet: Sheet) {
     // Gone from under the screen — deleted or dropped on another device while
-    // it was open here. What is being typed wins, so it is filed again.
-    guard sheets.contains(where: { $0.id == sheet.id }) else {
-      var filed = sheet
-      filed.savedAt = Self.now()
-      sheets.insert(filed, at: 0)
-      saveSheets()
+    // it was open here. What was typed since wins, so it is filed again.
+    if self.sheet(id: sheet.id) == nil {
+      refile(sheet)
       return
     }
     updateSheet(id: sheet.id) {
@@ -918,8 +953,24 @@ public final class TallyStore {
     }
   }
 
+  /// Put a sheet back that is no longer among the filed ones.
+  private func refile(_ sheet: Sheet) {
+    var filed = sheet
+    filed.savedAt = Self.now()
+    sheets.insert(filed, at: 0)
+    missingSheet = nil
+    saveSheets()
+  }
+
   private func updateSheet(id: String, _ change: (inout Sheet) -> Void) {
-    guard let i = sheets.firstIndex(where: { $0.id == id }) else { return }
+    guard let i = sheets.firstIndex(where: { $0.id == id }) else {
+      // The open sheet, dropped by a push: changing it files it again.
+      guard let missing = missingSheet, missing.id == id else { return }
+      var next = missing
+      change(&next)
+      if next != missing { refile(next) }
+      return
+    }
     var next = sheets[i]
     change(&next)
     guard next != sheets[i] else { return }
@@ -934,6 +985,7 @@ public final class TallyStore {
       // Not `leaveSheet`: what the screen still holds must not be filed again.
       flushOpenSheet = nil
       openSheetID = nil
+      missingSheet = nil
       saveLive()
       swapTab()
     }

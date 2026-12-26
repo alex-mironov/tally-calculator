@@ -654,4 +654,198 @@ struct SheetTests {
     #expect(b.sheet(id: id) != nil)
     #expect(b.openSheetID == nil)
   }
+
+  // MARK: - A push while a sheet is open
+  //
+  // The screen hands over its grid, the one it last agreed with the store on
+  // and the cell with the caret; `apply` is what the iCloud observer calls.
+
+  private typealias Pos = Sheet.Pos
+
+  private func push(_ sheets: [Sheet], to store: TallyStore) throws {
+    store.apply(.sheets, String(data: try JSONEncoder().encode(sheets), encoding: .utf8))
+  }
+
+  /// Item and Cost over Rent 900 and Food 300.
+  private func openBudget(_ store: TallyStore) -> Sheet {
+    let id = store.newSheet()
+    var sh = store.sheet(id: id)!
+    sh.cells = [["Item", "Cost"], ["Rent", "900"], ["Food", "300"]]
+    store.saveSheet(sh)
+    return store.sheet(id: id)!
+  }
+
+  @Test("an idle caret does not write its old grid over a push")
+  func pushUnderIdleCaret() throws {
+    let backing = MemoryStore()
+    let store = makeStore(backing)
+    let mine = openBudget(store)
+    var theirs = mine
+    theirs.set("1200", at: Pos(r: 1, c: 1))
+    theirs.addRow()
+    theirs.savedAt = 7
+    try push([theirs], to: store)
+    let onDisk = backing.values[StorageKey.sheets.rawValue]
+
+    let out = store.fileSheet(mine, since: mine, caret: Pos(r: 2, c: 1))
+    #expect(out.sheet.hasSameGrid(as: theirs))
+    #expect(out.caret == Pos(r: 2, c: 1))
+    #expect(store.sheet(id: mine.id) == theirs, "the date has not moved either")
+    #expect(backing.values[StorageKey.sheets.rawValue] == onDisk, "nothing was written")
+  }
+
+  @Test("a cell typed here goes on top of a push, cell by cell")
+  func pushUnderTypedCell() throws {
+    let store = makeStore()
+    let base = openBudget(store)
+    var theirs = base
+    theirs.set("1200", at: Pos(r: 1, c: 1))
+    theirs.set("350", at: Pos(r: 2, c: 1))
+    theirs.columns[0].total = Sheet.Total.count
+    try push([theirs], to: store)
+
+    var mine = base
+    mine.set("400", at: Pos(r: 2, c: 1))
+    mine.columns[1].letters = true
+    let out = store.fileSheet(mine, since: base, caret: Pos(r: 2, c: 1))
+    let filed = try #require(store.sheet(id: base.id))
+    #expect(filed.cells == [["Item", "Cost"], ["Rent", "1200"], ["Food", "400"]])
+    #expect(filed.columns[0].total == .count && filed.columns[1].letters == true)
+    #expect(out.sheet.hasSameGrid(as: filed))
+    #expect(out.caret == Pos(r: 2, c: 1))
+  }
+
+  @Test("a typed cell follows its row and column when they have moved")
+  func pushMovesTypedCell() throws {
+    func file(_ p: Sheet.Pos, _ text: String, _ change: (inout Sheet) -> Void) throws
+      -> (Sheet, Sheet.Pos?)
+    {
+      let store = makeStore()
+      let base = openBudget(store)
+      var theirs = base
+      change(&theirs)
+      try push([theirs], to: store)
+      var mine = base
+      mine.set(text, at: p)
+      let out = store.fileSheet(mine, since: base, caret: p)
+      return (try #require(store.sheet(id: base.id)), out.caret)
+    }
+    let food = Pos(r: 2, c: 1)
+
+    var (sheet, caret) = try file(food, "400") { $0.insertRow(at: 1) }
+    #expect(caret == Pos(r: 3, c: 1))
+    #expect(sheet.cells == [["Item", "Cost"], ["", ""], ["Rent", "900"], ["Food", "400"]])
+
+    (sheet, caret) = try file(food, "400") { $0.deleteRow(1) }
+    #expect(caret == Pos(r: 1, c: 1))
+    #expect(sheet.cells == [["Item", "Cost"], ["Food", "400"]])
+
+    (sheet, caret) = try file(food, "400") { $0.insertColumn(at: 0) }
+    #expect(caret == Pos(r: 2, c: 2))
+    #expect(sheet.raw(2, 2) == "400" && sheet.raw(1, 2) == "900" && sheet.columnCount == 3)
+
+    // The same cell was changed there as well: what was typed here wins.
+    (sheet, caret) = try file(food, "400") {
+      $0.set("350", at: food)
+      $0.addRow()
+    }
+    #expect(caret == food)
+    #expect(sheet.raw(food) == "400" && sheet.rowCount == 4)
+
+    (sheet, caret) = try file(Pos(r: 0, c: 1), "Price") { $0.addRow() }
+    #expect(caret == Pos(r: 0, c: 1))
+    #expect(sheet.raw(0, 1) == "Price")
+  }
+
+  @Test("text whose row was deleted elsewhere is kept at the foot, and theirs is not undone")
+  func pushDeletesTypedRow() throws {
+    let store = makeStore()
+    let base = openBudget(store)
+    var theirs = base
+    theirs.deleteRow(2)
+    try push([theirs], to: store)
+    let food = Pos(r: 2, c: 1)
+
+    // Nothing typed: the caret has nowhere to be, and nothing is added.
+    let idle = store.fileSheet(base, since: base, caret: food)
+    #expect(idle.caret == nil)
+    #expect(idle.sheet.cells == theirs.cells)
+
+    var mine = base
+    mine.set("400", at: food)
+    let out = store.fileSheet(mine, since: base, caret: food)
+    #expect(store.sheet(id: base.id)?.cells == [["Item", "Cost"], ["Rent", "900"], ["", "400"]])
+    #expect(out.caret == food)
+  }
+
+  @Test("the open sheet, deleted on another device, stays gone unless it is edited")
+  func pushRemovesOpenSheet() throws {
+    let backing = MemoryStore()
+    let store = makeStore(backing)
+    let mine = openBudget(store)
+    try push([], to: store)
+    let onDisk = backing.values[StorageKey.sheets.rawValue]
+    #expect(store.openSheetID == mine.id, "still on screen")
+    #expect(store.sheet(id: mine.id)?.cells == mine.cells)
+
+    _ = store.fileSheet(mine, since: mine, caret: Pos(r: 1, c: 1))
+    #expect(store.sheets.isEmpty)
+    #expect(backing.values[StorageKey.sheets.rawValue] == onDisk, "nothing was written")
+
+    store.newTab()
+    #expect(store.sheets.isEmpty)
+    #expect(store.sheet(id: mine.id) == nil)
+  }
+
+  @Test("a sheet filed again keeps the name and tags it had")
+  func refiledKeepsName() throws {
+    let store = makeStore()
+    // The screen's copy, from before the sheet was named.
+    let base = openBudget(store)
+    store.renameSheet(id: base.id, to: "Budget")
+    store.setTags(["Bills", "Food"], forSheet: base.id)
+    try push([], to: store)
+    try push([], to: store)
+    store.removeCatalogTag("Food")
+    store.renameCatalogTag("Bills", to: "Home")
+
+    var mine = base
+    mine.set("1000", at: Pos(r: 1, c: 1))
+    _ = store.fileSheet(mine, since: base)
+    #expect(store.sheets.count == 1)
+    let filed = try #require(store.sheets.first)
+    #expect(filed.name == "Budget")
+    #expect(filed.tags == ["Home"], "a tag may only be one in the catalog")
+    #expect(filed.raw(1, 1) == "1000")
+  }
+
+  @Test("naming or tagging the open sheet while it is missing files it again")
+  func renameWhileMissing() throws {
+    let store = makeStore()
+    let mine = openBudget(store)
+    try push([], to: store)
+    store.renameSheet(id: mine.id, to: "Budget")
+    #expect(store.sheets.map(\.name) == ["Budget"])
+    #expect(store.sheets.first?.cells == mine.cells)
+
+    try push([], to: store)
+    store.setTags(["Bills"], forSheet: mine.id)
+    #expect(store.sheets.map(\.name) == ["Budget"])
+    #expect(store.sheets.map(\.tags) == [["Bills"]])
+
+    // One that was merely in the archive is simply gone.
+    store.newTab()
+    try push([], to: store)
+    store.renameSheet(id: mine.id, to: "Back")
+    #expect(store.sheets.isEmpty)
+  }
+
+  @Test("a push to the calculations leaves an open sheet alone")
+  func tabsPushWithSheetOpen() {
+    let store = makeStore()
+    let mine = openBudget(store)
+    store.apply(.tabs, "[]")
+    #expect(store.openSheetID == mine.id)
+    #expect(store.activeID == nil && store.entries.isEmpty)
+  }
 }

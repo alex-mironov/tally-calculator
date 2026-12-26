@@ -47,15 +47,19 @@ private struct KeyStrip: View {
 
   var body: some View {
     let letters = model.editingPos.map(model.wantsLetters) ?? true
+    let isTitle = model.editingPos?.r == 0
 
     HStack(spacing: Space.s2) {
       washKey("Start a formula") { model.type("=") } label: {
         Text("ƒx").font(.system(size: 17).italic())
       }
-      washKey(letters ? "Switch to the number pad" : "Switch to letters") {
-        model.toggleKeyboard()
-      } label: {
-        Text(letters ? "123" : "ABC").font(.system(size: 15, weight: .semibold))
+      // A title always has letters, so there is nothing to switch.
+      if !isTitle {
+        washKey(letters ? "Switch to the number pad" : "Switch to letters") {
+          model.toggleKeyboard()
+        } label: {
+          Text(letters ? "123" : "ABC").font(.system(size: 15, weight: .semibold))
+        }
       }
       if !letters {
         ForEach(Operator.four) { op in

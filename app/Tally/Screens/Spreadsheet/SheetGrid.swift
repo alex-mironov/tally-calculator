@@ -33,6 +33,9 @@ final class GridScroll {
   /// More columns out of sight on either side.
   var moreLeft = false
   var moreRight = false
+  /// How many whole columns that is; nil while it is between two. Set only
+  /// when it changes, so what draws from it is not redrawn as a finger drags.
+  var columnsPast: Int? = 0
   /// The stretch of the sheet between the bars, in the sheet's own space, and
   /// how tall the whole sheet is. Read only when a cell has to be brought into
   /// view — no view draws from these, so a scroll redraws nothing.
@@ -52,7 +55,7 @@ struct SheetGrid: View {
 
   private static let railWidth: CGFloat = 32
   /// Above the card, inside the scroll view.
-  private static let topPadding: CGFloat = Space.s1
+  fileprivate static let topPadding: CGFloat = Space.s1
   private static let space = "sheet"
 
   var body: some View {
@@ -68,12 +71,17 @@ struct SheetGrid: View {
       VStack(alignment: .leading, spacing: Space.s2) {
         HStack(alignment: .top, spacing: Space.s2) {
           card(layout: layout, face: face, gridHeight: gridHeight)
+            .zIndex(1)
           if sheet.canAddColumn {
             rail("Add a column") { model.addColumn() }
               .frame(width: Self.railWidth, height: gridHeight)
               .padding(.top, SheetLayout.lettersHeight)
           }
         }
+        // Over the rails: a handle on the card's right or bottom edge hangs
+        // past it, and the part of its 44pt target that lies on a rail would
+        // otherwise go to the rail, which is laid out after the card.
+        .zIndex(1)
         if sheet.canAddRow {
           rail("Add a row") { model.addRow() }
             .frame(width: layout.viewport, height: Self.railWidth)
@@ -152,6 +160,9 @@ struct SheetGrid: View {
         scroll.x = v[0]
         scroll.moreLeft = v[0] > 0.5
         scroll.moreRight = v[0] < v[1] - 0.5
+        let past = (v[0] / max(1, layout.other)).rounded()
+        let settled = abs(v[0] - past * layout.other) < 0.5 ? Int(past) : nil
+        if scroll.columnsPast != settled { scroll.columnsPast = settled }
       }
       .overlay(alignment: .trailing) {
         if scroll.moreRight { EdgeShade(leading: false) }
@@ -226,6 +237,9 @@ private struct ColumnSnap: ScrollTargetBehavior {
   }
 }
 
+/// The card's outline.
+private let cardLine: CGFloat = 1
+
 /// The grid's outline: a rounded card that starts under the strip of letters.
 private struct CardShape: Shape {
   func path(in rect: CGRect) -> Path {
@@ -243,7 +257,7 @@ private struct CardShape: Shape {
   static func outline(_ color: Color) -> some View {
     GeometryReader { geo in
       RoundedRectangle(cornerRadius: Radius.lg)
-        .strokeBorder(color, lineWidth: 1)
+        .strokeBorder(color, lineWidth: cardLine)
         .frame(height: max(0, geo.size.height - SheetLayout.lettersHeight))
         .offset(y: SheetLayout.lettersHeight)
     }
@@ -377,11 +391,13 @@ private struct GridRegionStack: View {
     let footTop = top + h * CGFloat(rows)
     // The totals never climb past the first row under the header.
     let footLimit = h * CGFloat(max(0, rows - 2))
+    let edgeColumn = layout.edgeColumn(past: scroll.columnsPast)
 
     ZStack(alignment: .topLeading) {
       // The rows.
       GridRegion(
-        model: model, layout: layout, face: face, marks: marks, rows: 1..<rows, columns: columns
+        model: model, layout: layout, face: face, marks: marks, rows: 1..<rows, columns: columns,
+        edgeColumn: edgeColumn
       )
       .offset(y: top + h)
 
@@ -418,7 +434,8 @@ private struct GridRegionStack: View {
 
       // The header, over the rows.
       GridRegion(
-        model: model, layout: layout, face: face, marks: marks, rows: 0..<1, columns: columns
+        model: model, layout: layout, face: face, marks: marks, rows: 0..<1, columns: columns,
+        edgeColumn: edgeColumn
       )
       .offset(y: top)
       .pinnedTop(inset: headerInset)
@@ -453,6 +470,8 @@ private struct GridRegion: View {
   let marks: Marks
   let rows: Range<Int>
   let columns: Range<Int>
+  /// The column whose right side is the card's own right edge just now.
+  let edgeColumn: Int?
 
   @Environment(\.theme) private var t
 
@@ -481,13 +500,15 @@ private struct GridRegion: View {
         }
       }
     }
-    // Opaque, so the pinned header hides the rows passing under it.
-    .background(t.screen)
+    // Opaque, so the pinned header hides the rows passing under it. The header
+    // takes the totals' fill: the two frame the data alike, and neither reads
+    // as a row of it.
+    .background(rows.lowerBound == 0 ? t.card : t.screen)
     .overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
         ForEach(marks.all) { mark in
           if let piece = piece(of: mark.rect) {
-            MarkView(mark: mark)
+            MarkView(mark: mark, corners: corners(of: mark.rect))
               .frame(width: piece.width, height: piece.height)
               .offset(x: piece.minX, y: piece.minY)
           }
@@ -498,6 +519,30 @@ private struct GridRegion: View {
       .allowsHitTesting(false)
     }
     .frame(width: width, height: height, alignment: .topLeading)
+  }
+
+  /// The last row of cells is the foot of the card, which it is not while the
+  /// totals sit under it.
+  private var edgeRow: Int? { face.showsFooter ? nil : model.sheet.rowCount - 1 }
+
+  /**
+   A mark's corners: small, except where one is also a corner of the card.
+   There it follows the card's own, from just inside the outline, so the card's
+   rounding has nothing of it to cut off.
+   */
+  private func corners(of q: Sheet.Rect) -> RectangleCornerRadii {
+    // Off the grid: the card's 16 less the 1pt outline, so the curves share a
+    // centre.
+    let card = Radius.lg - cardLine
+    let top = q.r0 == 0
+    let bottom = q.r1 == edgeRow
+    let left = q.c0 == 0
+    let right = q.c1 == edgeColumn
+    return RectangleCornerRadii(
+      topLeading: top && left ? card : Radius.sm,
+      bottomLeading: bottom && left ? card : Radius.sm,
+      bottomTrailing: bottom && right ? card : Radius.sm,
+      topTrailing: top && right ? card : Radius.sm)
   }
 
   /**
@@ -518,10 +563,16 @@ private struct GridRegion: View {
     let y0 = layout.y(rows.lowerBound)
     // One point out on the left and top, so a ring covers the grid lines on
     // all four sides — except on the region's own edge, where it would be cut.
+    // On the card's edge it goes the other way, inside the card's outline,
+    // which is drawn over the marks and would leave only half the ring showing.
     var left = layout.x(c0) - x0 - (c0 == columns.lowerBound ? 0 : 1)
     var top = layout.y(r0) - y0 - (r0 == rows.lowerBound ? 0 : 1)
     var right = layout.x(c1 + 1) - x0
     var bottom = layout.y(r1 + 1) - y0
+    if q.c0 == 0 { left += cardLine }
+    if q.r0 == 0 { top += cardLine }
+    if q.c1 == edgeColumn { right -= cardLine }
+    if q.r1 == edgeRow { bottom -= cardLine }
     if q.c0 < columns.lowerBound { left -= far }
     if q.c1 >= columns.upperBound { right += far }
     if q.r0 < rows.lowerBound { top -= far }
@@ -582,10 +633,11 @@ private struct Marks {
 
 private struct MarkView: View {
   let mark: Marks.Mark
+  let corners: RectangleCornerRadii
   @Environment(\.theme) private var t
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Radius.sm)
+    let shape = UnevenRoundedRectangle(cornerRadii: corners)
     switch mark.style {
     case .reference(let line, let wash):
       shape.fill(wash).overlay { shape.strokeBorder(line, lineWidth: 2) }
@@ -606,6 +658,12 @@ private struct MarkView: View {
 }
 
 // MARK: - Cells
+
+extension Theme {
+  /// Fainter than the secondary ink, for what stands in where there is nothing
+  /// yet: a column with no title, a column with no total.
+  fileprivate var faint: Color { ink2.opacity(0.55) }
+}
 
 private struct CellView: View {
   let cell: SheetFace.Cell
@@ -634,6 +692,12 @@ private struct CellView: View {
   @ViewBuilder
   private var content: some View {
     switch cell.kind {
+    case .untitled(let caret):
+      // Says what the row is for while it is still empty.
+      Text("Title")
+        .font(.system(size: 13))
+        .foregroundStyle(t.faint)
+        .padding(.horizontal, caret ? Space.s3 : Space.s2)
     case .plain:
       Text(cell.text)
         .font(
@@ -641,7 +705,7 @@ private struct CellView: View {
             ? .system(size: 13, weight: .semibold)
             : .system(size: cell.isNumber ? numberSize : 16).monospacedDigit()
         )
-        .foregroundStyle(isHeader || cell.isQuiet ? t.ink2 : t.ink)
+        .foregroundStyle(cell.isQuiet ? t.ink2 : t.ink)
         .truncationMode(.tail)
         .padding(.horizontal, Space.s2)
     case .chip:
@@ -699,7 +763,7 @@ private struct FootCell: View {
           // the place to tap stays visible.
           Text("–")
             .font(.system(size: 16))
-            .foregroundStyle(t.ink2.opacity(0.55))
+            .foregroundStyle(t.faint)
         }
       }
       .lineLimit(1)
@@ -858,7 +922,7 @@ private struct GridOverlay: View {
         font: p.r == 0
           ? .systemFont(ofSize: 13, weight: .semibold)
           : .monospacedDigitSystemFont(ofSize: 16, weight: .regular),
-        color: UIColor(p.r == 0 ? t.ink2 : t.ink),
+        color: UIColor(t.ink),
         caret: UIColor(t.accentInk),
         alignment: p.c > 0 ? .right : .left,
         onInput: { model.input($0) },
@@ -881,11 +945,17 @@ private struct GridOverlay: View {
       .accessibilityHidden(!inCell)
 
       if let q = model.rect, !model.isFormula {
+        // Centred on the ring's corners, so on the card's edges they come in
+        // by the outline as the ring does (`GridRegion.piece`).
+        let atRight = q.c1 == layout.edgeColumn(past: scroll.columnsPast)
+        let atFoot = !showsFooter && q.r1 == model.sheet.rowCount - 1
         handle(
-          opposite: q.hi, x: screenX(q.c0), y: top + layout.y(q.r0), column: q.c0, pins: pins,
+          opposite: q.hi, x: screenX(q.c0) + (q.c0 == 0 ? cardLine : 0),
+          y: top + layout.y(q.r0) + (q.r0 == 0 ? cardLine : 0), column: q.c0, pins: pins,
           withHeader: q.r0 == 0)
         handle(
-          opposite: q.lo, x: screenX(q.c1) + layout.width(q.c1), y: top + layout.y(q.r1 + 1),
+          opposite: q.lo, x: screenX(q.c1) + layout.width(q.c1) - (atRight ? cardLine : 0),
+          y: top + layout.y(q.r1 + 1) - (atFoot ? cardLine : 0),
           column: q.c1, pins: pins, withHeader: q.r1 == 0)
       }
     }
@@ -906,7 +976,8 @@ private struct GridOverlay: View {
   /**
    One of the selection's two handles. Dragging it stretches the selection from
    the opposite corner; a tap that lands on its 44pt target goes to the cell
-   under it, so the handle never makes a neighbouring cell harder to hit.
+   under it, or to the title, total or rail it hangs over, so the handle never
+   makes a neighbour harder to hit.
    */
   @ViewBuilder
   private func handle(
@@ -928,10 +999,36 @@ private struct GridOverlay: View {
             }
             .onEnded { _ in fixed = nil }
         )
-        .onTapGesture(coordinateSpace: .named(space)) { model.tap(cell(at: $0)) }
+        .onTapGesture(coordinateSpace: .named(space)) { tap(at: $0, pins: pins) }
         .offset(x: x - 22, y: y - 22)
         .overCard(y0: y, y1: y, pins: pins, withHeader: withHeader)
         .accessibilityHidden(true)
+    }
+  }
+
+  /// A tap on a handle's target, past the dot itself.
+  private func tap(at point: CGPoint, pins: Pins) {
+    let rows = CGFloat(model.sheet.rowCount + (showsFooter ? 1 : 0))
+    let bottom = SheetLayout.lettersHeight + SheetLayout.rowHeight * rows
+    // Where the header and the totals are now, which on a scrolled sheet is
+    // over other rows. `GridScroll` measures from above the card.
+    let seen = scroll.visible.height > 0
+      ? scroll.visible.offsetBy(dx: 0, dy: -SheetGrid.topPadding) : nil
+    let headerBottom = pins.headerBottom(seen)
+    let footerTop = min(pins.footerTop(seen), bottom - SheetLayout.rowHeight)
+    let column = layout.column(
+      atX: min(max(0, point.x), layout.viewport - 1), scrolled: scroll.x)
+    // The rails start a gap's width past the card.
+    if point.x >= layout.viewport + Space.s2, model.sheet.canAddColumn {
+      model.addColumn()
+    } else if point.y >= bottom + Space.s2, model.sheet.canAddRow {
+      model.addRow()
+    } else if showsFooter, point.y >= footerTop {
+      model.pickColumn(column)
+    } else if point.y < headerBottom {
+      model.tap(Sheet.Pos(r: 0, c: column))
+    } else {
+      model.tap(cell(at: point))
     }
   }
 

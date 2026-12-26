@@ -19,6 +19,9 @@ final class SheetModel {
   typealias Pos = Sheet.Pos
 
   private(set) var sheet: Sheet
+  /// The grid as the store last had it from here, or gave it. What differs from
+  /// this was done here and is not filed yet; nothing else is ever written.
+  private var agreed: Sheet
 
   // MARK: - Where the user is
 
@@ -50,11 +53,14 @@ final class SheetModel {
   }
   private(set) var notice: Notice?
 
-  /// Called with the sheet whenever it is worth writing to the store.
-  var onSave: (Sheet) -> Void = { _ in }
+  /// Files the sheet, given what it was when last agreed and where the caret
+  /// is, and answers with what it is now: another device may have changed it
+  /// under the caret. Nil if it is no longer the open one.
+  var onSave: (_ sheet: Sheet, _ agreed: Sheet, _ caret: Pos?) -> Sheet.Merge? = { _, _, _ in nil }
 
   init(sheet: Sheet) {
     self.sheet = sheet
+    agreed = sheet
   }
 
   // MARK: - Derived
@@ -86,8 +92,10 @@ final class SheetModel {
 
   /// Which keyboard a cell brings up.
   func wantsLetters(_ p: Pos) -> Bool {
+    // A title is a name whatever is under it, even when the name is a year.
+    if p.r == 0 { return true }
     if p.c < sheet.columns.count, let pick = sheet.columns[p.c].letters { return pick }
-    return !(p.c > 0 && p.r > 0)
+    return p.c == 0
   }
 
   // MARK: - Selecting
@@ -101,16 +109,23 @@ final class SheetModel {
       return
     }
     guard p != editingPos else { return }
+    let shown = sheet
     endEdit()
-    beginEdit(p)
+    // Leaving the cell can bring in another device's rows and columns; the
+    // caret goes to the cell that was tapped, wherever it is now.
+    if let p = sheet.place(of: p, from: shown) { beginEdit(p) } else { done() }
   }
 
   /// A drag on one of the selection's handles: the opposite corner stays.
   func stretch(from fixed: Pos, to p: Pos) {
     guard !isFormula else { return }
-    let p = Pos(
-      r: min(max(0, p.r), sheet.rowCount - 1), c: min(max(0, p.c), sheet.columnCount - 1))
-    if editing { endEdit() }
+    guard endEdit() else { return done() }
+    // Both corners: the grid can be replaced by a smaller one mid-drag.
+    let onGrid = { [sheet] (p: Pos) in
+      Pos(r: min(max(0, p.r), sheet.rowCount - 1), c: min(max(0, p.c), sheet.columnCount - 1))
+    }
+    let fixed = onGrid(fixed)
+    let p = onGrid(p)
     guard anchor != fixed || focus != p else { return }
     anchor = fixed
     focus = p
@@ -120,7 +135,7 @@ final class SheetModel {
   /// A tap on a column's total selects the numbers it adds up.
   func pickColumn(_ c: Int) {
     guard sheet.rowCount > 1, sheet.filled(c) > 0 else { return }
-    endEdit()
+    guard endEdit() else { return done() }
     anchor = Pos(r: 1, c: c)
     focus = Pos(r: sheet.rowCount - 1, c: c)
     column = c
@@ -146,15 +161,24 @@ final class SheetModel {
     editBase = sheet
   }
 
-  /// Leave the cell: what was typed becomes one step of undo, and is saved.
-  private func endEdit() {
-    guard editing else { return }
+  /**
+   Leave the cell: what was typed is saved, and becomes one step of undo.
+
+   False if the grid is no longer the one that was on screen, a push having
+   waited for the caret to leave. A row or column picked on the old one must
+   not be looked up on the new.
+   */
+  @discardableResult
+  private func endEdit() -> Bool {
+    guard editing else { return true }
+    let shown = sheet
+    save()  // before the caret goes: it may have to move (`replace`)
+    if let base = editBase, base != sheet { push(base) }
     editing = false
     span = nil
     original = nil
-    if let base = editBase, base != sheet { push(base) }
     editBase = nil
-    save()
+    return sheet.hasSameGrid(as: shown)
   }
 
   /// The field's text changed under the user's fingers.
@@ -175,16 +199,14 @@ final class SheetModel {
 
   /// ↵, → and the keyboard's own Return: on to the next cell.
   func step(dr: Int, dc: Int) {
-    guard let a = editingPos ?? rect?.lo else { return }
+    endEdit()
+    // Read after, not before: the cell may have moved as it was left.
+    guard let a = rect?.lo else { return }
     let n = sheet.columnCount
     var p = Pos(r: a.r + dr, c: a.c + dc)
     if p.c >= n { p = Pos(r: a.r + 1, c: 0) }  // past the last column: the next row
     if p.c < 0 { p = Pos(r: a.r - 1, c: n - 1) }
-    guard p.r >= 0 else {
-      endEdit()
-      return
-    }
-    endEdit()
+    guard p.r >= 0 else { return }
     if p.r >= sheet.rowCount {
       // Past the last row a new one opens, unless that row is still empty.
       let lastIsEmpty = sheet.cells[sheet.rowCount - 1].allSatisfy(\.isEmpty)
@@ -202,9 +224,9 @@ final class SheetModel {
     if isFormula || !wantsLetters(p) { step(dr: 1, dc: 0) } else { step(dr: 0, dc: 1) }
   }
 
-  /// ABC / 123: the column remembers.
+  /// ABC / 123: the column remembers. Its title has no say in it.
   func toggleKeyboard() {
-    guard let p = editingPos, p.c < sheet.columns.count else { return }
+    guard let p = editingPos, p.r > 0, p.c < sheet.columns.count else { return }
     sheet.columns[p.c].letters = !wantsLetters(p)
   }
 
@@ -268,7 +290,7 @@ final class SheetModel {
     guard let q = rect, !q.isSingle else { return }
     var at: Pos?
     change { at = $0.keep(fn, of: q) }
-    if let at {
+    if let at, sheet.isFormula(at) {
       anchor = at
       focus = at
       column = nil
@@ -301,13 +323,13 @@ final class SheetModel {
   /// Deleting does not ask first: it happens, and a bar offers Undo.
   func deleteRow(_ r: Int) {
     let name = sheet.raw(r, 0)
-    structural { $0.deleteRow(r) }
+    guard structural({ $0.deleteRow(r) }) else { return }
     notice = Notice(text: name.isEmpty ? "Deleted row \(r + 1)" : "Deleted “\(name)”")
   }
 
   func deleteColumn(_ c: Int) {
     let name = sheet.raw(0, c)
-    structural { $0.deleteColumn(c) }
+    guard structural({ $0.deleteColumn(c) }) else { return }
     notice = Notice(text: name.isEmpty ? "Deleted column \(Sheet.letter(c))" : "Deleted “\(name)”")
   }
 
@@ -316,13 +338,18 @@ final class SheetModel {
   }
 
   /// A change to the sheet's shape: the selection would point somewhere else
-  /// afterwards, so it is dropped.
-  private func structural(_ edit: (inout Sheet) -> Void) {
-    endEdit()
+  /// afterwards, so it is dropped. Not made, and false, if the grid was
+  /// replaced as the cell was left: row 3 may be a different row by then, and
+  /// the user can see that and choose again.
+  @discardableResult
+  private func structural(_ edit: (inout Sheet) -> Void) -> Bool {
+    let same = endEdit()
     anchor = nil
     focus = nil
     column = nil
+    guard same else { return false }
     change(edit)
+    return true
   }
 
   // MARK: - History
@@ -366,7 +393,48 @@ final class SheetModel {
     save()
   }
 
-  /// Write to the store. Also called when the screen is left or the app goes
-  /// to the background, with a cell still open.
-  func save() { onSave(sheet) }
+  /// File what has changed. Also called when the app goes to the background,
+  /// with a cell still open.
+  func save() {
+    guard let now = onSave(sheet, agreed, editingPos) else { return }
+    if now.sheet.hasSameGrid(as: sheet) {
+      agreed = sheet
+    } else {
+      replace(with: now.sheet, caret: now.caret)
+    }
+  }
+
+  // MARK: - Another device
+
+  /// The stored sheet changed. While a cell is open it waits: leaving the cell
+  /// saves, and that brings it in.
+  func follow(_ stored: Sheet) {
+    guard !editing, !stored.hasSameGrid(as: sheet) else { return }
+    replace(with: stored, caret: nil)
+  }
+
+  /// Take a grid that came from elsewhere. The undo history goes, being a
+  /// history of the other one; the cell being typed in keeps its own step.
+  private func replace(with grid: Sheet, caret: Pos?) {
+    sheet = grid
+    agreed = grid
+    undoStack.removeAll()
+    redoStack.removeAll()
+    notice = nil
+    anchor = caret
+    focus = caret
+    column = nil
+    guard editing else { return }
+    if let caret {
+      var base = grid
+      base.set(original ?? "", at: caret)
+      editBase = base
+    } else {
+      // Its cell is gone, and nothing typed was in it.
+      editing = false
+      span = nil
+      original = nil
+      editBase = nil
+    }
+  }
 }

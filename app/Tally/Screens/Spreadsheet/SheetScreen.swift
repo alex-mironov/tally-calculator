@@ -49,7 +49,6 @@ struct SheetScreen: View {
       if let model {
         SheetGrid(model: model, available: geo.size.width - Space.s4 * 2)
           .safeAreaInset(edge: .bottom, spacing: 0) { SheetBars(model: model) }
-          .id(ObjectIdentifier(model))
       }
     }
     .background { ScreenBackground() }
@@ -84,7 +83,10 @@ struct SheetScreen: View {
     .onChange(of: scenePhase) { _, phase in
       if phase != .active, model?.editingPos != nil { model?.save() }
     }
-    .onChange(of: store.sheet(id: id)) { _, stored in follow(stored) }
+    .onChange(of: store.sheet(id: id)) { _, stored in
+      // Edited on another device. The sheet can stay open here for days.
+      if let stored { model?.follow(stored) }
+    }
     // Another field has taken the keyboard — the sidebar's search, on an iPad
     // — so the cell lets go of it. Left open, it would take the keyboard back
     // the next time the grid was drawn.
@@ -99,7 +101,14 @@ struct SheetScreen: View {
 
   private func load() {
     guard model == nil, let sheet = store.sheet(id: id) else { return }
-    adopt(sheet)
+    let m = SheetModel(sheet: sheet)
+    // Only while it is the open one. The screen outlives the sheet by a
+    // moment, and a save from it then would file a sheet just deleted.
+    m.onSave = { [store, id] in
+      store.openSheetID == id ? store.fileSheet($0, since: $1, caret: $2) : nil
+    }
+    store.flushOpenSheet = { m.done() }
+    model = m
   }
 
   /**
@@ -116,33 +125,6 @@ struct SheetScreen: View {
     guard !greeted, let model else { return }
     greeted = true
     if model.sheet.isBlank { model.tap(Sheet.Pos(r: 0, c: 0)) }
-  }
-
-  private func adopt(_ sheet: Sheet) {
-    let m = SheetModel(sheet: sheet)
-    // Only while it is the open one. The screen outlives the sheet by a
-    // moment, and a save from it then would file a sheet just deleted.
-    m.onSave = { [store, id] in
-      if store.openSheetID == id { store.saveSheet($0) }
-    }
-    store.flushOpenSheet = { m.done() }
-    model = m
-  }
-
-  /**
-   The stored grid is not the one on screen, and nothing is being typed: it
-   was edited on another device. The sheet can stay open here for days, and
-   without this the next edit would write the old copy back over that one.
-   The undo history goes, being a history of the other grid.
-   */
-  private func follow(_ stored: Sheet?) {
-    guard let stored, let model, model.editingPos == nil else { return }
-    let shown = model.sheet
-    guard
-      stored.cells != shown.cells || stored.columns != shown.columns
-        || stored.showTotals != shown.showTotals
-    else { return }
-    adopt(stored)
   }
 
   // MARK: - The bar

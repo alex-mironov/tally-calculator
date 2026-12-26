@@ -63,6 +63,14 @@ struct SheetLayout: Equatable {
   /// The scrolling part: every column but the first.
   var restWidth: CGFloat { CGFloat(max(0, columns - 1)) * other }
 
+  /// The column whose right side is the card's right edge, with `past` whole
+  /// columns scrolled out of sight; nil while the scroll is between two.
+  func edgeColumn(past: Int?) -> Int? {
+    guard scrolls else { return columns - 1 }
+    guard let past, other > 0 else { return nil }
+    return Int(((viewport - first) / other).rounded()) + past
+  }
+
   /// The column under an x measured from the grid's left edge, with the
   /// scrolling part `scrolled` along.
   func column(atX x: CGFloat, scrolled: CGFloat) -> Int {
@@ -73,7 +81,12 @@ struct SheetLayout: Equatable {
 
 /// What every cell and every total shows.
 struct SheetFace {
-  enum Kind { case plain, chip, error }
+  enum Kind: Equatable {
+    case plain, chip, error
+    /// A header cell with nothing in it, which says so — also while the caret
+    /// is in it, when it makes room for the caret.
+    case untitled(caret: Bool)
+  }
 
   struct Cell: Equatable {
     var text: String
@@ -162,6 +175,9 @@ struct SheetFace {
       (0..<n).map { c in
         let p = Sheet.Pos(r: r, c: c)
         let raw = sheet.raw(p)
+        if r == 0, raw.isEmpty {
+          return Cell(text: "", kind: .untitled(caret: p == editing), isNumber: false, isQuiet: false)
+        }
         if p == editing {
           // The field shows what is being typed; under an open formula the
           // cell shows what it comes to so far.
