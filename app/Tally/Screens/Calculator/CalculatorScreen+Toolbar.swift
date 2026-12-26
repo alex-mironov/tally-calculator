@@ -1,6 +1,7 @@
 // CalculatorScreen+Toolbar.swift — the navigation bar: the archive door and
 // New on the leading edge, and the calculation's name as the menu of
-// everything you can do to it — including sharing it as a link.
+// everything you can do to it — including sharing it as a link. The pieces a
+// sheet's bar has too are in HomeBar.swift.
 import SwiftUI
 import TallyKit
 
@@ -50,52 +51,34 @@ extension CalculatorScreen {
       // sidebar, with its own "+", so the bar is left to the name alone (and
       // no sidebar toggle: the column is the layout, not a panel to put away).
       if layout != .padLandscape {
-        ToolbarItem(placement: .topBarLeading) { savedDoor }
+        ToolbarItem(placement: .topBarLeading) {
+          SavedDoor(layout: layout, open: { openSaved?() })
+        }
         // Two capsules, not one: the design draws them as separate circles,
         // and they are not one group — one goes somewhere, the other makes
         // something (HIG "Toolbars": a shared container is for related items).
         ToolbarSpacer(.fixed, placement: .topBarLeading)
-        ToolbarItem(placement: .topBarLeading) { newButton }
+        ToolbarItem(placement: .topBarLeading) {
+          NewButton(onCalculation: newCalculation, onSheet: newSheet)
+        }
       }
-      ToolbarItem(placement: .topBarTrailing) { titleMenu }
+      ToolbarItem(placement: .topBarTrailing) {
+        TitleMenu(title: navigationTitle, kind: "calculation") { moreMenu }
+      }
     }
   }
 
-  /**
-   The name and a chevron, opening the calculation's menu — v2's title pill.
-   It replaces the system's centred title (hidden in CalculatorScreen's body
-   outside select mode): the design moves the name to the trailing corner, so
-   the two doors can sit together on the other side. A native `Menu` in a bar
-   item, so the bar draws its capsule and the system draws the menu.
-   */
-  private var titleMenu: some View {
-    Menu {
-      moreMenu
-    } label: {
-      HStack(spacing: Space.s2) {
-        Text(navigationTitle)
-          .tallyFont(TallyFont.textMedium, 15)
-          .lineLimit(1)
-        Image(systemName: "chevron.down")
-          .font(.system(size: 12, weight: .semibold))
-      }
-      // The design's 236pt cap, onto the grid; a long name truncates.
-      .frame(maxWidth: 236)
-      .fixedSize()
-    }
-    .accessibilityLabel("\(navigationTitle), calculation menu")
+  /// A fresh calculation — the working one is filed, not lost.
+  private func newCalculation() {
+    Haptic.tap.play()
+    store.newTab()
+    showPad(silent: true)  // a fresh tab is there to be typed into
   }
 
-  /// The archive: a push on a phone, the overlay on a portrait iPad.
-  @ViewBuilder
-  private var savedDoor: some View {
-    if layout == .padPortrait {
-      Button("Saved calculations", systemImage: "tray.full") { openSaved?() }
-    } else {
-      NavigationLink(value: Route.saved) {
-        Label("Saved calculations", systemImage: "tray.full")
-      }
-    }
+  /// A fresh sheet in this screen's place, the calculation filed just the same.
+  func newSheet() {
+    Haptic.tap.play()
+    store.newSheet()
   }
 
   /**
@@ -127,51 +110,10 @@ extension CalculatorScreen {
       .disabled(store.entries.isEmpty)
     Divider()
     // …and where else to go. Starting a fresh one is the "+" beside this
-    // menu, so it isn't repeated here — and neither is the archive when it is
-    // already on screen as the sidebar.
-    switch layout {
-    case .phone:
-      NavigationLink(value: Route.saved) { savedLabel }
-    case .padPortrait:
-      Button { openSaved?() } label: { savedLabel }
-    case .padLandscape:
-      EmptyView()
-    }
-    // A push on a phone; on an iPad a form sheet over the calculator, with
-    // the tag catalog pushing inside it (SettingsSheet).
-    if layout.isPad {
-      Button("Settings", systemImage: "gearshape") { settingsOpen = true }
-    } else {
-      NavigationLink(value: Route.settings) {
-        Label("Settings", systemImage: "gearshape")
-      }
-    }
-  }
-
-  private var savedLabel: some View {
-    // Sheets are filed in Saved beside the calculations, and counted with them.
-    let filed = store.tabs.count + store.sheets.count
-    return Label(
-      filed == 0 ? "Saved calculations" : "Saved calculations (\(filed))",
-      systemImage: "tray.full")
-  }
-
-  /**
-   A fresh calculation — the working one is filed, not lost.
-
-   A plain bar item, so the bar draws it in its own Liquid Glass, as it draws
-   the archive door beside it and the title menu across from it. It used to be
-   the design's filled circle (`.glassProminent` tinted the deep tone), which
-   is an opaque disc: the one piece of the bar that was not glass, and on
-   Paper a solid black dot heavier than anything else on the screen. The bar's
-   one filled mark is now select mode's Done, which is what `prominent` is for.
-   */
-  private var newButton: some View {
-    Button("New calculation", systemImage: "plus") {
-      Haptic.tap.play()
-      store.newTab()
-      showPad(silent: true)  // a fresh tab is there to be typed into
-    }
+    // menu, so it isn't repeated here.
+    HomeDestinations(
+      layout: layout, filed: store.tabs.count + store.sheets.count,
+      openSaved: { openSaved?() }, openSettings: { settingsOpen = true })
   }
 
   // MARK: - Sharing

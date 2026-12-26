@@ -34,11 +34,18 @@ struct RenameSheet: View {
   /// the name as typed; what a blank one becomes is its to decide.
   private let rename: ((String) -> Void)?
   private let customTitle: String?
+  /// The id of what `rename` names, so today's date is not counted as taken
+  /// by the very thing being renamed. Nil is the open calculation.
+  private let subject: String?
 
-  init(name: String, title: String? = nil, rename: ((String) -> Void)? = nil) {
+  init(
+    name: String, title: String? = nil, subject: String? = nil,
+    rename: ((String) -> Void)? = nil
+  ) {
     _name = State(initialValue: name)
     initialName = name
     customTitle = title
+    self.subject = subject
     self.rename = rename
   }
 
@@ -100,7 +107,7 @@ struct RenameSheet: View {
 
   private func field(_ s: Theme) -> some View {
     HStack(spacing: Space.s2) {
-      TextField(Self.today(), text: $name)
+      TextField(blankName, text: $name)
         .tallyFont(TallyFont.text, 17)
         .foregroundStyle(s.ink)
         .focused($focused)
@@ -147,7 +154,7 @@ struct RenameSheet: View {
       // A saved tab whose lines have all been deleted: the store will not
       // re-save it, but it can still be renamed.
       let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-      store.setTabName(trimmed.isEmpty ? Self.today() : trimmed)
+      store.setTabName(trimmed.isEmpty ? blankName : trimmed)
     } else {
       // The store owns the blank-means-today rule; the placeholder only shows
       // it.
@@ -157,18 +164,11 @@ struct RenameSheet: View {
   }
 
   /**
-   Today's date, the way the store names an unnamed tab.
-
-   A copy of `TallyStore.defaultTabName`, which is internal to TallyKit. It is
-   only the placeholder — what a blank name actually becomes is still decided
-   by the store — so the two can only disagree about a hint, never about data.
+   What a blank name becomes: today's date, with the time once the date alone
+   is taken (`TallyStore.defaultTabName`). The placeholder shows it, so the
+   field never promises a name the store then changes.
    */
-  static func today(_ date: Date = Date()) -> String {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_GB")
-    f.setLocalizedDateFormatFromTemplate("EEEdMMM")
-    return f.string(from: date)
-  }
+  private var blankName: String { store.defaultTabName(for: subject ?? store.activeID) }
 }
 
 /**

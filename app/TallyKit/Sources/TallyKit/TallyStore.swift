@@ -70,6 +70,26 @@ public final class TallyStore {
   /// beside the tabs and sharing their tags. See Sheet.swift.
   public private(set) var sheets: [Sheet] = []
 
+  /**
+   The sheet open at home, in the calculation's place. Nil is the calculation.
+
+   The two are never both in play: opening a sheet files the calculation, so
+   while this is set the live tab is empty and unsaved, and leaving the sheet
+   for a new calculation has nothing to restore. Which sheet it is belongs to
+   this device, like the open tab, and is kept in the same document
+   (`tally:live`).
+   */
+  public private(set) var openSheetID: String?
+
+  /**
+   Writes whatever the sheet's screen still holds — a cell with the caret in
+   it is only saved as it is left. The screen sets this for the sheet it
+   shows; the store calls it before that sheet stops being the open one,
+   because the change can come from anywhere (the sidebar, a share link) and
+   the screen would otherwise hear of it too late to be sure of saving.
+   */
+  @ObservationIgnored public var flushOpenSheet: (@MainActor () -> Void)?
+
   // MARK: - Tag catalog
 
   /// Seed catalog of known tag names, shared across every tab.
@@ -162,6 +182,12 @@ public final class TallyStore {
     for key in StorageKey.allCases { apply(key, stored[key]) }
     hydrated = true
     reconcileActive()
+    // The sheet left open is gone — deleted on another device, or a blank
+    // dropped as it was read. Home is the calculation again.
+    if let id = openSheetID, sheet(id: id) == nil {
+      openSheetID = nil
+      saveLive()
+    }
 
     storage.observeExternalChanges { [weak self] changed in
       guard let self else { return }
@@ -233,12 +259,13 @@ public final class TallyStore {
       activeID = l.activeId
       tabName = l.tabName
       tags = l.tags
+      openSheetID = l.sheetId
 
     case .sheets:
       guard let list = try? decoder.decode([Sheet].self, from: data) else { return }
-      // At launch, drop a sheet that was started and never typed in: the
-      // screen throws those away as it closes, and the app was killed before
-      // it could. Not on a push — there it may be open on the other device.
+      // At launch, drop a sheet that was started and never typed in: leaving
+      // it throws it away, and the app was killed before anyone did. Not on a
+      // push — there it may be open on the other device.
       sheets = hydrated ? list : list.filter { !$0.isAbandoned }
 
     case .scheme:
@@ -283,9 +310,11 @@ public final class TallyStore {
       to: .config)
   }
 
-  /// Which tab is open on this device. Never synced; see `Storage`.
+  /// What is open on this device. Never synced; see `Storage`.
   private func saveLive() {
-    write(LiveDocument(activeId: activeID, tabName: tabName, tags: tags), to: .live)
+    write(
+      LiveDocument(activeId: activeID, tabName: tabName, tags: tags, sheetId: openSheetID),
+      to: .live)
   }
 
   /**
@@ -575,12 +604,40 @@ public final class TallyStore {
 
   // MARK: - Saving, opening and starting tabs
 
-  /// The name a tab takes when the user never gave it one — today's date.
-  func defaultTabName(_ date: Date = Date()) -> String {
+  /**
+   The name a tab or a sheet takes when the user never gave it one: today's
+   date — "Sat 26 Dec".
+
+   Only the first of a day gets the date alone. Every launch and every "+"
+   files the calculation being left, so a day of quick sums filled Saved with
+   rows all called the same thing, told apart only by their totals. Once
+   something filed already has the date, the next takes the time as well
+   ("Sat 26 Dec, 14:32"), and a second within that minute is counted
+   ("… (2)").
+
+   `id` is the tab or sheet being named. It may hold today's name already —
+   renamed to blank — and is not a clash with itself.
+   */
+  public func defaultTabName(_ date: Date = Date(), for id: String? = nil) -> String {
+    let taken = Set(rawTabs.filter { $0.id != id }.map(\.name))
+      .union(sheets.filter { $0.id != id }.map(\.name))
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_GB")
     f.setLocalizedDateFormatFromTemplate("EEEdMMM")
-    return f.string(from: date)
+    let day = f.string(from: date)
+    guard taken.contains(day) else { return day }
+
+    // Joined by hand: what a locale puts between a date and a time is its own
+    // affair ("at", a comma), and this is a name, compared again tomorrow.
+    f.dateFormat = "HH:mm"
+    let timed = "\(day), \(f.string(from: date))"
+    var name = timed
+    var count = 2
+    while taken.contains(name) {
+      name = "\(timed) (\(count))"
+      count += 1
+    }
+    return name
   }
 
   /**
@@ -595,7 +652,7 @@ public final class TallyStore {
     let id = activeID ?? mintID()
     let nextTags = overrideTags ?? tags
     let trimmed = (overrideName ?? tabName).trimmingCharacters(in: .whitespacesAndNewlines)
-    let name = trimmed.isEmpty ? defaultTabName() : trimmed
+    let name = trimmed.isEmpty ? defaultTabName(for: id) : trimmed
 
     let snap = Tab(
       id: id, name: name, tags: nextTags, entries: entries, savedAt: Self.now())
@@ -639,6 +696,7 @@ public final class TallyStore {
    */
   public func openTab(id: String) {
     guard id != activeID, let tb = rawTabs.first(where: { $0.id == id }) else { return }
+    leaveSheet()
     commitActive()  // never lose the tab being left
     activeID = id
     tabName = tb.name
@@ -648,24 +706,34 @@ public final class TallyStore {
     swapTab()
   }
 
-  /**
-   Start a fresh, unsaved tab. As with `openTab`, the tab being left stops
-   being the active one before the live list empties: otherwise the live save
-   wrote the empty list over it, and — with `tally:live` unsaved, still naming
-   it — the first line typed on the new tab came back after a relaunch as that
-   saved tab's only line.
-   */
+  /// Start a fresh, unsaved tab, in place of whatever is open: a sheet is
+  /// left, a calculation is filed.
   public func newTab() {
+    leaveSheet()
+    fileCalculation()
+    saveLive()
+    swapTab()
+  }
+
+  /**
+   File the open calculation and leave an empty, unsaved one: what starting a
+   calculation and opening a sheet both do first. The caller saves
+   `tally:live`, which it may have more to say in.
+
+   As with `openTab`, the tab being left stops being the active one before the
+   live list empties: otherwise the live save wrote the empty list over it, and
+   — with `tally:live` unsaved, still naming it — the first line typed on the
+   new tab came back after a relaunch as that saved tab's only line.
+   */
+  private func fileCalculation() {
     commitActive()  // never lose the tab being left
     activeID = nil
     tabName = ""
     tags = []
     setEntries([])
     // An unsaved tab's live saves leave the archive alone (`saveLiveTab`), so
-    // the fold of the tab just left, and the switch itself, are saved here.
+    // the fold of the tab just left is saved here.
     saveTabs()
-    saveLive()
-    swapTab()
   }
 
   /**
@@ -678,6 +746,8 @@ public final class TallyStore {
    if it had no name), so it is one tap away in Saved.
 
    Left alone:
+   - an open sheet, which is still open: there is no calculation behind it to
+     file, and a sheet is a document to come back to;
    - a tab that is already clean, so a launch writes nothing for it;
    - the sample a fresh install opens on, until it has been touched. It is
      never written until then, so a live list with nothing on disk behind it
@@ -689,7 +759,10 @@ public final class TallyStore {
     guard activeID != nil || !entries.isEmpty,
       storage.string(for: .entries) != nil
     else { return }
-    newTab()
+    // `newTab`, but for leaving an open sheet.
+    fileCalculation()
+    saveLive()
+    swapTab()
   }
 
   /// Once per process: a second load (another window's) must not clear a tab
@@ -726,11 +799,13 @@ public final class TallyStore {
     // minted here, with reference tokens rewritten to match.
     let localised = remapIDs(imported)
 
-    let snap = Tab(
-      id: id, name: trimmed.isEmpty ? defaultTabName() : trimmed, tags: cleanTags,
-      entries: localised, savedAt: Self.now())
-
+    leaveSheet()
     commitActive()  // never lose the tab being left — same as openTab
+    // Named after the tab being left is filed: that one may have just taken
+    // today's date, and an unnamed import must not take it again.
+    let snap = Tab(
+      id: id, name: trimmed.isEmpty ? defaultTabName(for: id) : trimmed, tags: cleanTags,
+      entries: localised, savedAt: Self.now())
     if !cleanTags.isEmpty { catalog = dedupeTags(catalog + cleanTags) }
     rawTabs.insert(snap, at: 0)
     // Active before the lines go live, as in `openTab`, so the live save
@@ -781,14 +856,40 @@ public final class TallyStore {
 
   public func sheet(id: String) -> Sheet? { sheets.first { $0.id == id } }
 
-  /// Start a sheet and file it. Left with nothing typed and no name, the
-  /// screen throws it away again on the way out (`discardSheetIfBlank`).
+  /// Start a sheet and open it in the calculation's place, filing the
+  /// calculation as `newTab` does. Left with nothing typed and no name, it is
+  /// thrown away again (`leaveSheet`).
   @discardableResult
   public func newSheet() -> String {
+    leaveSheet()
+    fileCalculation()
     let sheet = Sheet.blank(id: "s" + UUID().uuidString.lowercased(), savedAt: Self.now())
     sheets.insert(sheet, at: 0)
     saveSheets()
+    openSheetID = sheet.id
+    saveLive()
+    swapTab()
     return sheet.id
+  }
+
+  /// Open a filed sheet in place of whatever is open.
+  public func openSheet(id: String) {
+    guard id != openSheetID, sheet(id: id) != nil else { return }
+    leaveSheet()
+    fileCalculation()
+    openSheetID = id
+    saveLive()
+    swapTab()
+  }
+
+  /// Stop showing the open sheet, with everything typed in it saved, and drop
+  /// it if nothing was. The caller says what opens instead, and saves that.
+  private func leaveSheet() {
+    guard let id = openSheetID else { return }
+    flushOpenSheet?()  // while the sheet is still the open one
+    flushOpenSheet = nil
+    openSheetID = nil
+    discardSheetIfBlank(id: id)
   }
 
   /**
@@ -827,7 +928,15 @@ public final class TallyStore {
     saveSheets()
   }
 
+  /// Deleting the open sheet leaves home on a new calculation.
   public func deleteSheet(id: String) {
+    if id == openSheetID {
+      // Not `leaveSheet`: what the screen still holds must not be filed again.
+      flushOpenSheet = nil
+      openSheetID = nil
+      saveLive()
+      swapTab()
+    }
     guard sheets.contains(where: { $0.id == id }) else { return }
     sheets.removeAll { $0.id == id }
     saveSheets()
@@ -842,7 +951,7 @@ public final class TallyStore {
   /// A blank name falls back to today's date, as a tab's does.
   public func renameSheet(id: String, to raw: String) {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    let name = trimmed.isEmpty ? defaultTabName() : trimmed
+    let name = trimmed.isEmpty ? defaultTabName(for: id) : trimmed
     updateSheet(id: id) { $0.name = name }
   }
 
@@ -862,11 +971,15 @@ public final class TallyStore {
 // why that matters. `tally:live` is the exception: this build's own, and it
 // never leaves the device.
 
-/// `tally:live` — which tab is open on this device, with its name and tags.
+/// `tally:live` — what is open on this device: which tab, with its name and
+/// tags, or which sheet.
 struct LiveDocument: Codable, Equatable {
   var activeId: String?
   var tabName: String
   var tags: [String]
+  /// Absent when no sheet is open, and in anything written before sheets
+  /// opened at home.
+  var sheetId: String?
 }
 
 /// `tally:tagcatalog` — stored as `[{ name }]`, tolerating a bare string array.

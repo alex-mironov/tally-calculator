@@ -30,8 +30,8 @@ struct SavedScreen: View {
     case pushed
     /// The landscape iPad's permanent column: where you live, so it stays put.
     case sidebar
-    /// The portrait iPad's panel over the calculator, closed by `close` once
-    /// a calculation is opened or started — as a push would be.
+    /// The portrait iPad's panel over home, closed by `close` once a
+    /// calculation or a sheet is opened or started — as a push would be.
     case overlay
   }
 
@@ -55,9 +55,6 @@ struct SavedScreen: View {
   @State private var deleting: TallyKit.Tab?
   /// The sheet waiting on the same question.
   @State private var deletingSheet: Sheet?
-  /// The sheet being opened: pushed on a phone, a cover on an iPad.
-  @State private var openSheet: SheetLink?
-  @Environment(\.layoutMode) private var layout
 
   private var hasDraft: Bool { store.activeID == nil && !store.entries.isEmpty }
 
@@ -112,7 +109,8 @@ struct SavedScreen: View {
               case .sheet(let sheet):
                 SheetRow(
                   sheet: sheet,
-                  onOpen: { openSheet = SheetLink(id: sheet.id) },
+                  isOpen: sheet.id == store.openSheetID,
+                  onOpen: { open(sheet) },
                   onDelete: { deletingSheet = sheet },
                   onEditTags: { tagging = .sheet(sheet.id) }
                 )
@@ -133,25 +131,26 @@ struct SavedScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .modifier(SavedSearch(query: $query, inColumn: placement != .pushed))
     .toolbar {
-      // A native menu now that there are two things to start. A sheet opens
-      // on its empty grid with the caret in the first cell.
+      // The two things the calculator's "+" can start, as a plain menu: here
+      // neither is the default. Either one opens at home.
       ToolbarItem(placement: .topBarTrailing) {
         Menu {
-          Button("Calculation", systemImage: "plus.forwardslash.minus") {
-            Haptic.tap.play()  // the same tick as the "+" on the tab
-            store.newTab()
-            finish()
-          }
-          Button("Sheet", systemImage: "tablecells") {
-            Haptic.tap.play()
-            openSheet = SheetLink(id: store.newSheet())
-          }
+          NewMenuItems(
+            onCalculation: {
+              Haptic.tap.play()  // the same tick as the "+" on the tab
+              store.newTab()
+              finish()
+            },
+            onSheet: {
+              Haptic.tap.play()
+              store.newSheet()
+              finish()
+            })
         } label: {
           Label("New", systemImage: "plus")
         }
       }
     }
-    .modifier(SheetOpening(link: $openSheet, pushes: !layout.isPad && placement == .pushed))
     .confirmationDialog(
       deletingSheet.map { "Delete “\($0.name.isEmpty ? "New sheet" : $0.name)”?" } ?? "",
       isPresented: Binding(get: { deletingSheet != nil }, set: { if !$0 { deletingSheet = nil } }),
@@ -312,7 +311,12 @@ struct SavedScreen: View {
     finish()
   }
 
-  /// Out of the way once a calculation is open, unless this is the sidebar.
+  private func open(_ sheet: Sheet) {
+    store.openSheet(id: sheet.id)
+    finish()
+  }
+
+  /// Out of the way once something is open, unless this is the sidebar.
   private func finish() {
     switch placement {
     case .pushed: dismiss()
@@ -354,37 +358,6 @@ private enum SavedItem: Identifiable {
     switch self {
     case .tab(let t): return t.resolvedTags
     case .sheet(let s): return s.tags
-    }
-  }
-}
-
-/// A sheet id that can drive a push or a cover.
-struct SheetLink: Identifiable, Hashable {
-  let id: String
-}
-
-/**
- How a sheet opens from Saved. On a phone it is pushed, so back on a sheet
- returns to the list. On an iPad the archive is a 320pt column or a panel, and
- a grid pushed into either would be a spreadsheet in a letterbox — so there the
- sheet takes the window, with a ✕ to come back.
- */
-private struct SheetOpening: ViewModifier {
-  @Binding var link: SheetLink?
-  let pushes: Bool
-
-  @Environment(\.theme) private var t
-
-  func body(content: Content) -> some View {
-    if pushes {
-      content.navigationDestination(item: $link) { SheetScreen(id: $0.id) }
-    } else {
-      content.fullScreenCover(item: $link) { link in
-        NavigationStack {
-          SheetScreen(id: link.id) { self.link = nil }
-        }
-        .tallyTheme(t)
-      }
     }
   }
 }

@@ -1,9 +1,12 @@
-// Route.swift — the screens the calculator can push.
+// Route.swift — the screens home can push.
 //
 // An enum rather than a `NavigationLink(destination:)` at each call site,
 // because these are reachable from more than one place — Saved from both the
 // leading bar button and the calculator's menu, Settings from the menu on
 // either layout — and a destination should be declared once.
+//
+// A sheet is not a route either: it opens at home, in the calculation's place
+// (HomeScreen).
 //
 // Tagging one calculation is not a route: "Tags…" and a saved row's "Edit
 // tags" present the catalog as a sheet (TagsSheet), so the only push left to
@@ -16,8 +19,6 @@ enum Route: Hashable {
   case settings
   /// The tag catalog.
   case tags
-  /// A sheet (Tally Sheets), by id. Pushed from Saved on a phone.
-  case sheet(String)
 }
 
 extension View {
@@ -28,7 +29,6 @@ extension View {
       case .saved: SavedScreen()
       case .settings: SettingsScreen()
       case .tags: TagsScreen()
-      case .sheet(let id): SheetScreen(id: id)
       }
     }
   }

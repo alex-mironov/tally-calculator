@@ -246,6 +246,70 @@ struct StoreTests {
     #expect(relaunched.tabs.first { $0.id == x }?.entries.map(\.id) == ["e1"])
   }
 
+  // MARK: - The name an unnamed tab takes
+
+  @Test("only the first unnamed tab of a day is named for the date alone")
+  func defaultNameIsNotRepeated() {
+    let (store, _) = makeStore()
+    let noon = Date(timeIntervalSince1970: 1_798_286_400)
+    let day = store.defaultTabName(noon)
+
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: day)
+    let first = store.activeID!
+    store.newTab()
+    // The date is taken, so the next carries the time…
+    let timed = store.defaultTabName(noon)
+    #expect(timed.hasPrefix(day + ", "))
+
+    store.setEntries([Entry(id: "e2", value: 2)])
+    store.saveDraft(name: timed)
+    store.newTab()
+    // …and one more in the same minute is counted.
+    #expect(store.defaultTabName(noon) == timed + " (2)")
+
+    // The tab that has the date keeps it when it is renamed to blank.
+    #expect(store.defaultTabName(noon, for: first) == day)
+    // Another day starts again from the date alone.
+    let next = store.defaultTabName(noon.addingTimeInterval(86_400))
+    #expect(next != day && !next.contains(","))
+  }
+
+  @Test("tabs filed unnamed on one day do not share a name")
+  func filedTabsAreToldApart() {
+    let (store, _) = makeStore()
+    for value in 1...3 {
+      store.setEntries([Entry(id: "e\(value)", value: Double(value))])
+      store.newTab()  // files it, as "+" and a launch do
+    }
+    // An unnamed import files the tab being left first, then names itself.
+    store.setEntries([Entry(id: "e4", value: 4)])
+    store.importTab(name: "", tags: [], entries: [Entry(id: "e1", value: 9)])
+
+    let names = store.tabs.map(\.name)
+    #expect(names.count == 5)
+    #expect(Set(names).count == 5)
+    #expect(!names.contains(""))
+  }
+
+  @Test("a sheet named for the day is not repeated either")
+  func defaultNameCountsSheets() {
+    let (store, _) = makeStore()
+    let id = store.newSheet()
+    store.renameSheet(id: id, to: "")
+    let day = store.sheet(id: id)!.name
+    #expect(!day.isEmpty)
+    // Blank again: it is the one that has the date, and keeps it.
+    store.renameSheet(id: id, to: " ")
+    #expect(store.sheet(id: id)!.name == day)
+
+    store.newTab()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft()
+    #expect(store.tabName != day)
+    #expect(store.tabName.hasPrefix(day))
+  }
+
   // MARK: - Launch
 
   @Test("a launch opens on a clean tab, with the one left behind filed in Saved")

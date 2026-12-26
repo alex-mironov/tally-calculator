@@ -25,8 +25,9 @@ struct TallyApp: App {
         // One call, and every sheet, menu, alert and bar in the app draws in
         // the app's palette rather than the system's. See Theme.swift.
         .tallyTheme(theme)
-        // A launch opens on a clean tab (the last one is filed in Saved);
-        // returning from the background does not, so it resumes as it was.
+        // A launch opens on a clean tab (the last one is filed in Saved), or
+        // on the sheet that was open; returning from the background does
+        // neither, so it resumes as it was.
         .task {
           store.load()
           store.startFresh()
@@ -107,10 +108,10 @@ struct RootView: View {
         }
 
         NavigationStack {
-          CalculatorScreen(
+          HomeScreen(
             layout: layout,
-            // What the calculator actually gets, by subtraction rather than by
-            // a second measurement.
+            // What home actually gets, by subtraction rather than by a
+            // second measurement.
             width: width - (layout == .padLandscape ? Self.sidebarWidth : 0),
             openSaved: layout == .padPortrait ? { savedOpen = true } : nil
           )

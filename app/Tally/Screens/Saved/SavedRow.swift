@@ -56,12 +56,7 @@ struct SavedRow: View {
       // the badge keeps its size.
       HStack(spacing: Space.s2) {
         if isOpen {
-          Text("Open")
-            .tallyFont(TallyFont.textSemi, TextScale.caption)
-            .foregroundStyle(t.accentInk)
-            .padding(.horizontal, Space.s2)
-            .background(t.accent2, in: .rect(cornerRadius: Radius.xs))
-            .fixedSize()
+          OpenBadge()
         }
         Text("\(tab.entries.count) item\(tab.entries.count == 1 ? "" : "s")")
           .fixedSize()
@@ -129,5 +124,19 @@ struct SavedRow: View {
     f.locale = Locale(identifier: "en_GB")
     f.setLocalizedDateFormatFromTemplate("dMMM")
     return f.string(from: date)
+  }
+}
+
+/// "Open", on the row of whatever is open at home: a calculation or a sheet.
+struct OpenBadge: View {
+  @Environment(\.theme) private var t
+
+  var body: some View {
+    Text("Open")
+      .tallyFont(TallyFont.textSemi, TextScale.caption)
+      .foregroundStyle(t.accentInk)
+      .padding(.horizontal, Space.s2)
+      .background(t.accent2, in: .rect(cornerRadius: Radius.xs))
+      .fixedSize()
   }
 }

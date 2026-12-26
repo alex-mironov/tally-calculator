@@ -435,22 +435,223 @@ struct SheetTests {
     let store = TallyStore(storage: Storage(local: backing), seeded: false)
     store.load()
 
-    // Started, never typed in, and the app was killed before the screen closed.
-    let blank = store.newSheet()
     let typed = store.newSheet()
     var sh = store.sheet(id: typed)!
     sh.set("Rent", at: Sheet.Pos(r: 1, c: 0))
     store.saveSheet(sh)
+    // Started, never typed in, and the app was killed with it still open.
+    let blank = store.newSheet()
+    #expect(store.sheets.count == 2)
 
     let next = TallyStore(storage: Storage(local: backing), seeded: false)
     next.load()
     #expect(next.sheets.map(\.id) == [typed])
     #expect(next.sheet(id: blank) == nil)
+    #expect(next.openSheetID == nil, "home is the calculation again")
 
     // Deleted elsewhere while it is open here: the next edit files it again.
     next.deleteSheet(id: typed)
     sh.set("1200", at: Sheet.Pos(r: 1, c: 1))
     next.saveSheet(sh)
     #expect(next.sheet(id: typed)?.raw(1, 1) == "1200")
+  }
+  // MARK: - The open sheet
+  //
+  // Home shows one document, a calculation or a sheet, and which one is this
+  // device's own business.
+
+  private func makeStore(_ local: MemoryStore = MemoryStore(), cloud: MemoryStore? = nil)
+    -> TallyStore
+  {
+    let store = TallyStore(storage: Storage(local: local, cloud: cloud), seeded: false)
+    store.load()
+    return store
+  }
+
+  /// A sheet with something in it, open.
+  private func typedSheet(_ store: TallyStore, _ text: String = "Rent") -> String {
+    let id = store.newSheet()
+    var sh = store.sheet(id: id)!
+    sh.set(text, at: Sheet.Pos(r: 1, c: 0))
+    store.saveSheet(sh)
+    return id
+  }
+
+  @Test("starting a sheet files the calculation, as starting a calculation does")
+  func startingFiles() {
+    let store = makeStore()
+    store.setEntries([Entry(id: "e1", value: 4), Entry(id: "e2", value: 5)])
+    let epoch = store.tabEpoch
+
+    let id = store.newSheet()
+    #expect(store.openSheetID == id)
+    #expect(store.tabs.count == 1)
+    #expect(store.tabs[0].entries.map(\.value) == [4, 5])
+    #expect(store.activeID == nil && store.entries.isEmpty)
+    #expect(store.tabEpoch != epoch)
+  }
+
+  @Test("opening a sheet over a saved calculation keeps the calculation's edits")
+  func openingKeepsEdits() {
+    let backing = MemoryStore()
+    let store = makeStore(backing)
+    let id = typedSheet(store)
+    store.newTab()
+    store.setEntries([Entry(id: "e1", value: 4)])
+    store.saveDraft(name: "One")
+    store.append(Entry(id: "e2", value: 5))
+
+    store.openSheet(id: id)
+    #expect(store.openSheetID == id)
+    #expect(store.activeID == nil && store.entries.isEmpty)
+
+    let again = makeStore(backing)
+    #expect(again.tabs.map(\.name) == ["One"])
+    #expect(again.tabs[0].entries.map(\.value) == [4, 5])
+  }
+
+  @Test("a calculation or another sheet takes an open sheet's place")
+  func leaving() throws {
+    let store = makeStore()
+    store.setEntries([Entry(id: "e1", value: 4)])
+    store.saveDraft(name: "One")
+    let tab = try #require(store.activeID)
+
+    let a = typedSheet(store)
+    store.newTab()
+    #expect(store.openSheetID == nil)
+    #expect(store.sheet(id: a) != nil, "it has something in it")
+
+    store.openSheet(id: a)
+    store.openTab(id: tab)
+    #expect(store.openSheetID == nil)
+    #expect(store.activeID == tab)
+
+    store.openSheet(id: a)
+    let b = typedSheet(store, "Food")
+    #expect(store.openSheetID == b)
+    store.openSheet(id: a)
+    #expect(store.openSheetID == a)
+    #expect(Set(store.sheets.map(\.id)) == [a, b])
+
+    store.importTab(name: "Shared", tags: [], entries: [Entry(id: "e1", value: 1)])
+    #expect(store.openSheetID == nil, "a share link opens its calculation")
+    #expect(store.entries.map(\.value) == [1])
+
+    store.openSheet(id: "gone")
+    #expect(store.openSheetID == nil)
+    #expect(store.entries.count == 1, "nothing to open, so nothing is filed")
+  }
+
+  @Test("a sheet left blank is discarded; a named one is not")
+  func leavingBlank() {
+    let store = makeStore()
+    store.newSheet()
+    store.newTab()
+    #expect(store.sheets.isEmpty)
+
+    let named = store.newSheet()
+    store.renameSheet(id: named, to: "Budget")
+    let second = store.newSheet()
+    #expect(store.sheets.map(\.id) == [second, named])
+    store.openSheet(id: named)
+    #expect(store.sheets.map(\.id) == [named])
+  }
+
+  @Test("what the screen still holds is saved before the sheet is left, and not after it is deleted")
+  func flushing() {
+    let store = makeStore()
+    // Stands in for the screen: a cell being typed in, not saved yet.
+    func hold(_ id: String) {
+      store.flushOpenSheet = {
+        #expect(store.openSheetID == id)
+        var sh = store.sheet(id: id)!
+        sh.set("Rent", at: Sheet.Pos(r: 1, c: 0))
+        store.saveSheet(sh)
+      }
+    }
+
+    let kept = store.newSheet()
+    hold(kept)
+    store.newTab()
+    #expect(store.sheet(id: kept)?.raw(1, 0) == "Rent", "blank in the store until the flush")
+    #expect(store.flushOpenSheet == nil)
+
+    let deleted = store.newSheet()
+    hold(deleted)
+    store.deleteSheet(id: deleted)
+    #expect(store.openSheetID == nil)
+    store.newTab()
+    #expect(store.sheets.map(\.id) == [kept])
+  }
+
+  @Test("deleting the open sheet leaves a new calculation; deleting another leaves it open")
+  func deleting() {
+    let store = makeStore()
+    let a = typedSheet(store)
+    let b = typedSheet(store, "Food")
+    store.deleteSheet(id: a)
+    #expect(store.openSheetID == b)
+
+    store.deleteSheet(id: b)
+    #expect(store.openSheetID == nil)
+    #expect(store.activeID == nil && store.entries.isEmpty)
+    #expect(store.tabs.isEmpty)
+  }
+
+  @Test("the open sheet survives a relaunch, and leaving it does too")
+  func relaunch() {
+    let backing = MemoryStore()
+    let store = makeStore(backing)
+    store.setEntries([Entry(id: "e1", value: 4)])
+    let id = typedSheet(store)
+
+    let second = makeStore(backing)
+    second.startFresh()
+    #expect(second.openSheetID == id)
+    #expect(second.tabs.count == 1, "filed once")
+
+    second.newTab()
+    let third = makeStore(backing)
+    third.startFresh()
+    #expect(third.openSheetID == nil)
+  }
+
+  @Test("a sheet that is gone at launch falls back to the calculation")
+  func staleAtLaunch() {
+    let backing = MemoryStore([
+      StorageKey.live.rawValue: #"{"tabName":"","tags":[],"sheetId":"s-gone"}"#
+    ])
+    let store = makeStore(backing)
+    #expect(store.openSheetID == nil)
+    #expect(makeStore(backing).openSheetID == nil)
+
+    // What the build before this one wrote: no `sheetId` at all.
+    let before = makeStore(
+      MemoryStore([
+        StorageKey.live.rawValue: #"{"tabName":"Trip","tags":["Food"]}"#
+      ]))
+    #expect(before.openSheetID == nil)
+    #expect(before.tabName == "Trip")
+    #expect(before.tags == ["Food"])
+  }
+
+  @Test("which sheet is open never reaches iCloud, or another device")
+  func openSheetStaysOnDevice() {
+    let cloud = MemoryStore()
+    let local = MemoryStore()
+    let a = makeStore(local, cloud: cloud)
+    let b = makeStore(cloud: cloud)
+    let id = typedSheet(a)
+
+    #expect(local.values[StorageKey.live.rawValue]?.contains(id) == true)
+    #expect(cloud.values[StorageKey.live.rawValue] == nil)
+    // The sheet itself is shared, and that is the only place its id appears.
+    let mentioning = cloud.values.filter { $0.value.contains(id) }.map(\.key)
+    #expect(mentioning == [StorageKey.sheets.rawValue])
+
+    b.apply(.sheets, cloud.values[StorageKey.sheets.rawValue])
+    #expect(b.sheet(id: id) != nil)
+    #expect(b.openSheetID == nil)
   }
 }

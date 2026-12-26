@@ -10,6 +10,8 @@ import TallyKit
 
 struct SheetRow: View {
   let sheet: Sheet
+  /// This sheet is the one open at home.
+  let isOpen: Bool
   var onOpen: () -> Void
   /// Ask to delete. The screen confirms before anything is removed.
   var onDelete: () -> Void
@@ -37,6 +39,7 @@ struct SheetRow: View {
       }
 
       HStack(spacing: Space.s2) {
+        if isOpen { OpenBadge() }
         Text("\(rows) row\(rows == 1 ? "" : "s") × \(sheet.columnCount)")
           .fixedSize()
           .accessibilityLabel("\(rows) rows, \(sheet.columnCount) columns")
@@ -58,7 +61,7 @@ struct SheetRow: View {
     .padding(.vertical, Space.s1)
     .contentShape(.rect)
     .onTapGesture(perform: onOpen)
-    .listRowBackground(t.card)
+    .listRowBackground(isOpen ? t.rowSel : t.card)
     .listRowSeparatorTint(t.line)
     // A plain button in the system red, not `role: .destructive`: see SavedRow.
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {

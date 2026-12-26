@@ -21,15 +21,17 @@ extension CalculatorScreen {
     if store.entries.isEmpty {
       // Bottom-left, just above the dock: where the first line will land, and
       // where the eye already is when it is typed.
-      VStack(alignment: .leading, spacing: Space.s2) {
-        Text("Start a tally.")
-          .tallyFont(TallyFont.displayMedium, 36, relativeTo: .largeTitle)
-          .tracking(-0.035 * 36)
-          .foregroundStyle(t.ink)
-        Text("Type an amount, add a note, then tap return. Lines stack up here.")
-          .tallyFont(TallyFont.text, 16)
-          .foregroundStyle(t.ink2)
-          .frame(maxWidth: 288, alignment: .leading)
+      //
+      // Where the button does not fit — a small phone, large type, the note's
+      // keyboard up — it is the button that goes. The hero and the dock keep
+      // their heights, so an empty state taller than what is left between
+      // them would push the total up under the bar.
+      ViewThatFits(in: .vertical) {
+        VStack(alignment: .leading, spacing: Space.s4) {
+          startCopy
+          startSheetButton
+        }
+        startCopy
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
       .padding(.horizontal, Space.s6)
@@ -127,6 +129,41 @@ extension CalculatorScreen {
         }
       }
     }
+  }
+
+  private var startCopy: some View {
+    VStack(alignment: .leading, spacing: Space.s2) {
+      Text("Start a tally.")
+        .tallyFont(TallyFont.displayMedium, 36, relativeTo: .largeTitle)
+        .tracking(-0.035 * 36)
+        .foregroundStyle(t.ink)
+      Text("Type an amount, add a note, then tap return. Lines stack up here.")
+        .tallyFont(TallyFont.text, 16)
+        .foregroundStyle(t.ink2)
+        .frame(maxWidth: 288, alignment: .leading)
+    }
+  }
+
+  /// The other thing home can hold. Tonal and under the copy, because the
+  /// calculator is the default: this is offered, not asked.
+  private var startSheetButton: some View {
+    Button(action: newSheet) {
+      // An HStack rather than a Label, whose icon column is wider than the
+      // design's 8pt gap (as in Saved's empty state).
+      HStack(spacing: Space.s2) {
+        Image(systemName: "tablecells")
+          .font(.system(size: 16, weight: .medium))
+        Text("Start a sheet")
+          .tallyFont(TallyFont.textMedium, 16)
+      }
+      .foregroundStyle(t.chipInk)
+      .padding(.leading, Space.s3)
+      .padding(.trailing, Space.s4)
+      .frame(minHeight: 44)
+      .background(t.chip, in: .capsule)
+      .contentShape(.capsule)
+    }
+    .buttonStyle(.plain)
   }
 
   private func row(

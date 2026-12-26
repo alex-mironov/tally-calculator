@@ -6,27 +6,36 @@
 // cells it reads. The functionality of a spreadsheet with as little of its
 // furniture as possible.
 //
+// It opens at home, in the calculation's place and under the calculation's bar
+// (HomeScreen, HomeBar), so there is nothing here to close: it is left by
+// opening or starting something else.
+//
 // The screen is thin: `SheetModel` holds where the user is and every action,
 // `SheetGrid` draws the cells, `SheetBars` is whatever floats at the foot.
-// What is here is the navigation bar, the sheet's menu, and the sheet's
-// lifetime — it saves as it changes, so there is no Save step, and a new sheet
-// left with nothing typed is thrown away on the way out.
+// What is here is the navigation bar, the sheet's menu, and keeping the model
+// and the store in step — it saves as it changes, so there is no Save step.
 import SwiftUI
 import TallyKit
+import UIKit
 
 struct SheetScreen: View {
   let id: String
-  /// Closes the screen when it was presented rather than pushed (iPad).
-  var close: (() -> Void)?
+  var layout: LayoutMode = .phone
+  /// Opens the archive as an overlay — the portrait iPad's, as on the
+  /// calculator.
+  var openSaved: (() -> Void)?
 
   @Environment(TallyStore.self) private var store
   @Environment(\.theme) private var t
-  @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var scenePhase
 
   @State private var model: SheetModel?
+  /// The screen has been in the window once, so a blank sheet has had its caret.
+  @State private var greeted = false
   @State private var renameOpen = false
   @State private var tagsOpen = false
+  /// Settings as a form sheet — iPad only; a phone pushes it.
+  @State private var settingsOpen = false
   @State private var confirmingDelete = false
 
   /// The name comes from the store, not the model's copy: Rename writes there.
@@ -40,103 +49,162 @@ struct SheetScreen: View {
       if let model {
         SheetGrid(model: model, available: geo.size.width - Space.s4 * 2)
           .safeAreaInset(edge: .bottom, spacing: 0) { SheetBars(model: model) }
+          .id(ObjectIdentifier(model))
       }
     }
     .background { ScreenBackground() }
+    .background { WindowProbe(onJoin: greet) }
     .navigationTitle(name)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar }
+    // The name lives in the trailing title menu, as the calculation's does.
+    .toolbar(removing: .title)
     .sheet(isPresented: $renameOpen) {
-      RenameSheet(name: store.sheet(id: id)?.name ?? "", title: "Rename sheet") {
+      RenameSheet(name: store.sheet(id: id)?.name ?? "", title: "Rename sheet", subject: id) {
         store.renameSheet(id: id, to: $0)
       }
     }
     .sheet(isPresented: $tagsOpen) { TagsSheet(target: .sheet(id)) }
+    .sheet(isPresented: $settingsOpen) { SettingsSheet() }
     .confirmationDialog(
       "Delete “\(name)”?", isPresented: $confirmingDelete, titleVisibility: .visible
     ) {
       Button("Delete", role: .destructive) {
         Haptic.impact.play()
-        // Gone before the screen leaves, so leaving cannot save it back.
-        model = nil
-        store.deleteSheet(id: id)
-        leave()
+        store.deleteSheet(id: id)  // and home is a new calculation
       }
     } message: {
       Text("This can’t be undone.")
     }
-    .task { open() }
-    .onDisappear {
-      model?.done()
-      store.discardSheetIfBlank(id: id)
-    }
+    .onAppear(perform: load)
+    // Saved or Settings pushed on top: the cell is finished with, but the
+    // sheet is still the open one.
+    .onDisappear { model?.done() }
     // A cell still open when the app goes away is saved as it stands.
     .onChange(of: scenePhase) { _, phase in
-      if phase != .active { model?.save() }
+      if phase != .active, model?.editingPos != nil { model?.save() }
+    }
+    .onChange(of: store.sheet(id: id)) { _, stored in follow(stored) }
+    // Another field has taken the keyboard — the sidebar's search, on an iPad
+    // — so the cell lets go of it. Left open, it would take the keyboard back
+    // the next time the grid was drawn.
+    .onReceive(
+      NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)
+    ) { note in
+      if !(note.object is KeyField) { model?.done() }
     }
   }
 
-  private func open() {
-    guard model == nil else { return }
-    guard let sheet = store.sheet(id: id) else {
-      leave()
-      return
-    }
+  // MARK: - The model and the store
+
+  private func load() {
+    guard model == nil, let sheet = store.sheet(id: id) else { return }
+    adopt(sheet)
+  }
+
+  /**
+   A new sheet opens with the caret in its first cell and the keyboard up, so
+   it can be typed into at once.
+
+   Once the screen is in the window rather than as it appears: started from
+   Saved on a phone, the sheet is put in place underneath the archive before
+   the archive goes, and a field that is not in a window cannot take the
+   keyboard — nor does it ask twice.
+   */
+  private func greet() {
+    load()
+    guard !greeted, let model else { return }
+    greeted = true
+    if model.sheet.isBlank { model.tap(Sheet.Pos(r: 0, c: 0)) }
+  }
+
+  private func adopt(_ sheet: Sheet) {
     let m = SheetModel(sheet: sheet)
-    m.onSave = { [store] in store.saveSheet($0) }
+    // Only while it is the open one. The screen outlives the sheet by a
+    // moment, and a save from it then would file a sheet just deleted.
+    m.onSave = { [store, id] in
+      if store.openSheetID == id { store.saveSheet($0) }
+    }
+    store.flushOpenSheet = { m.done() }
     model = m
-    // A new sheet opens with the caret in its first cell and the keyboard up,
-    // so it can be typed into at once.
-    if sheet.isBlank { m.tap(Sheet.Pos(r: 0, c: 0)) }
   }
 
-  private func leave() {
-    if let close { close() } else { dismiss() }
+  /**
+   The stored grid is not the one on screen, and nothing is being typed: it
+   was edited on another device. The sheet can stay open here for days, and
+   without this the next edit would write the old copy back over that one.
+   The undo history goes, being a history of the other grid.
+   */
+  private func follow(_ stored: Sheet?) {
+    guard let stored, let model, model.editingPos == nil else { return }
+    let shown = model.sheet
+    guard
+      stored.cells != shown.cells || stored.columns != shown.columns
+        || stored.showTotals != shown.showTotals
+    else { return }
+    adopt(stored)
   }
 
   // MARK: - The bar
 
   @ToolbarContentBuilder
   private var toolbar: some ToolbarContent {
-    if close != nil {
+    // The calculator's leading side, landscape's exception included: there the
+    // sidebar is on screen, with its own "+".
+    if layout != .padLandscape {
       ToolbarItem(placement: .topBarLeading) {
-        Button(role: .close) { leave() }
+        SavedDoor(layout: layout, open: showSaved)
+      }
+      ToolbarSpacer(.fixed, placement: .topBarLeading)
+      ToolbarItem(placement: .topBarLeading) {
+        NewButton(
+          onCalculation: {
+            Haptic.tap.play()
+            store.newTab()
+          },
+          onSheet: {
+            Haptic.tap.play()
+            store.newSheet()
+          })
       }
     }
-    // Tap the title to name the sheet.
-    ToolbarItem(placement: .principal) {
-      Button { renameOpen = true } label: {
-        Text(name)
-          .tallyFont(TallyFont.textSemi, 17)
-          .foregroundStyle(t.ink)
-          .lineLimit(1)
+    ToolbarItem(placement: .topBarTrailing) {
+      TitleMenu(title: name, kind: "sheet", maxWidth: titleWidth) {
+        if let model { menu(model) }
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("\(name), rename")
     }
-    if let model {
-      if model.rect != nil {
-        // The bar's one filled mark, as select mode's Done is on the
-        // calculator: the glyph in ctaInk, since white on Midnight's lime
-        // all but disappears.
-        ToolbarItem(placement: .topBarTrailing) {
-          Button { model.done() } label: {
-            Image(systemName: "checkmark").foregroundStyle(t.ctaInk)
-          }
-          .buttonStyle(.glassProminent)
-          .tint(t.cta)
-          .accessibilityLabel("Done")
+    if let model, model.rect != nil {
+      ToolbarSpacer(.fixed, placement: .topBarTrailing)
+      // The bar's one filled mark, as select mode's Done is on the
+      // calculator: the glyph in ctaInk, since white on Midnight's lime
+      // all but disappears.
+      ToolbarItem(placement: .topBarTrailing) {
+        Button { model.done() } label: {
+          Image(systemName: "checkmark").foregroundStyle(t.ctaInk)
         }
-      } else {
-        ToolbarItem(placement: .topBarTrailing) {
-          Menu {
-            menu(model)
-          } label: {
-            Label("Sheet menu", systemImage: "ellipsis")
-          }
-        }
+        .buttonStyle(.glassProminent)
+        .tint(t.cta)
+        .accessibilityLabel("Done")
       }
     }
+  }
+
+  /// On a phone the name gives way to Done: at its full width the four would
+  /// not fit a 375pt bar, and the system would fold some into a "…".
+  private var titleWidth: CGFloat {
+    layout == .phone && model?.rect != nil ? 144 : 236
+  }
+
+  /// Anything that comes up over the sheet finishes the cell first, so the
+  /// keyboard is not left up beneath it.
+  private func present(_ flag: Binding<Bool>) {
+    model?.done()
+    flag.wrappedValue = true
+  }
+
+  private func showSaved() {
+    model?.done()
+    openSaved?()
   }
 
   @ViewBuilder
@@ -147,19 +215,51 @@ struct SheetScreen: View {
       Button("Redo", systemImage: "arrow.uturn.forward") { model.redo() }
         .disabled(!model.canRedo)
     }
-    Toggle(
-      "Column totals", systemImage: "sum",
-      isOn: Binding(get: { model.sheet.showTotals }, set: { model.setShowTotals($0) }))
-    Divider()
-    Button("Rename…", systemImage: "pencil") { renameOpen = true }
-    Button("Tags…", systemImage: "tag") { tagsOpen = true }
+    Button("Name…", systemImage: "pencil") { present($renameOpen) }
+    Button("Tags…", systemImage: "tag") { present($tagsOpen) }
     // The link a calculation shares is a page the share API draws, and that
     // API knows nothing of sheets; a sheet goes out as text any spreadsheet
     // can take.
     ShareLink(item: model.sheet.plainText) {
       Label("Share…", systemImage: "square.and.arrow.up")
     }
+    Toggle(
+      "Column totals", systemImage: "sum",
+      isOn: Binding(get: { model.sheet.showTotals }, set: { model.setShowTotals($0) }))
     Divider()
-    Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+    HomeDestinations(
+      layout: layout, filed: store.tabs.count + store.sheets.count,
+      openSaved: showSaved, openSettings: { present($settingsOpen) })
+    Divider()
+    Button("Delete", systemImage: "trash", role: .destructive) { present($confirmingDelete) }
+  }
+}
+
+/// Says when the screen is in a window — which `onAppear` does not promise for
+/// a view put in place underneath a pushed one.
+private struct WindowProbe: UIViewRepresentable {
+  var onJoin: () -> Void
+
+  func makeUIView(context: Context) -> ProbeView { ProbeView() }
+
+  func updateUIView(_ view: ProbeView, context: Context) { view.onJoin = onJoin }
+
+  final class ProbeView: UIView {
+    var onJoin: () -> Void = {}
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      guard window != nil else { return }
+      // After this pass: it changes state, and UIKit is mid-layout.
+      DispatchQueue.main.async { [weak self] in self?.onJoin() }
+    }
   }
 }

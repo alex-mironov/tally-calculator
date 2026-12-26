@@ -24,11 +24,12 @@
 //
 // ── What stays on the device ────────────────────────────────────────────────
 // The open tab is each device's own: `tally:entries` (its lines) and
-// `tally:live` (which saved tab it is, its name and tags) never go to iCloud,
-// and pushes for them are ignored. Opening the app on an iPad must not file
-// away the sum half-typed on the iPhone. What *is* shared is the archive: a
-// saved tab open on one device still follows edits made to it on another,
-// through `tally:tabs` (see `TallyStore.reconcileActive`).
+// `tally:live` (which saved tab it is, its name and tags — or which sheet is
+// open in its place) never go to iCloud, and pushes for them are ignored.
+// Opening the app on an iPad must not file away the sum half-typed on the
+// iPhone. What *is* shared is the archive: a saved tab open on one device still
+// follows edits made to it on another, through `tally:tabs` (see
+// `TallyStore.reconcileActive`).
 import Foundation
 
 /// The documents the app persists. Named here so nothing else has to spell
@@ -40,7 +41,8 @@ public enum StorageKey: String, CaseIterable, Sendable {
   case config = "tally:config"
   /// The colour scheme, as a JSON string (`"sand"`). See the header.
   case scheme = "tally:scheme"
-  /// Which tab is open on this device, and its name and tags. Device-local.
+  /// Which tab is open on this device, and its name and tags, or which sheet.
+  /// Device-local.
   case live = "tally:live"
   /// Tally Sheets (an experiment): the saved spreadsheets. A key of its own,
   /// like `scheme`, so a build that has never heard of sheets leaves it alone.
