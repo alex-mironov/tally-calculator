@@ -49,6 +49,7 @@ struct SheetGrid: View {
   let available: CGFloat
 
   @Environment(\.theme) private var t
+  @Environment(\.layoutMode) private var mode
   @State private var scroll = GridScroll()
   @State private var sideways = ScrollPosition(edge: .leading)
   @State private var vertical = ScrollPosition(edge: .top)
@@ -62,7 +63,8 @@ struct SheetGrid: View {
     let sheet = model.sheet
     let layout = SheetLayout(
       columns: sheet.columnCount,
-      available: available - (sheet.canAddColumn ? Self.railWidth + Space.s2 : 0))
+      available: available - (sheet.canAddColumn ? Self.railWidth + Space.s2 : 0),
+      fills: mode.isPad)
     let face = SheetFace(
       sheet: sheet, layout: layout, editing: model.editingPos, pending: model.pending)
     let gridHeight = SheetLayout.rowHeight * CGFloat(sheet.rowCount + (face.showsFooter ? 1 : 0))

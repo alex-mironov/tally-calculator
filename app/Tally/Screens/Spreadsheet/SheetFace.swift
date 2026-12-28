@@ -18,7 +18,8 @@ struct SheetLayout: Equatable {
   /// a column may be.
   private static let pinnedWidth: CGFloat = 104
   private static let minColumn: CGFloat = 72
-  /// Past this a column is only empty space, which matters on an iPad.
+  /// The most a column may be unless the grid is to fill the width — on a
+  /// phone, where it keeps a lone column from running edge to edge.
   private static let maxColumn: CGFloat = 160
 
   let columns: Int
@@ -35,13 +36,17 @@ struct SheetLayout: Equatable {
    column — four of them on a phone. Past that the first column is pinned and
    the rest scroll, at a width that puts a whole number of them in view, so no
    number is ever cut in half.
+
+   `fills` is an iPad: the columns take all of the width however few they are,
+   rather than stopping at 160pt each and leaving most of the screen empty.
    */
-  init(columns n: Int, available: CGFloat) {
+  init(columns n: Int, available: CGFloat, fills: Bool = false) {
     columns = n
     let rest = CGFloat(max(0, n - 1))
     if Self.pinnedWidth + Self.minColumn * rest <= available {
-      let unit = min(available / (Self.firstWeight + rest), Self.maxColumn)
-      first = n == 1 ? min(available, Self.maxColumn * Self.firstWeight) : unit * Self.firstWeight
+      let most = fills ? CGFloat.infinity : Self.maxColumn
+      let unit = min(available / (Self.firstWeight + rest), most)
+      first = n == 1 ? min(available, most * Self.firstWeight) : unit * Self.firstWeight
       other = unit
       viewport = first + unit * rest
       scrolls = false
