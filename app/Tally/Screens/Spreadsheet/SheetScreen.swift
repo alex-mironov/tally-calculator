@@ -36,6 +36,8 @@ struct SheetScreen: View {
   @State private var tagsOpen = false
   /// Settings as a form sheet — iPad only; a phone pushes it.
   @State private var settingsOpen = false
+  /// The sheet as text, while the share sheet is up.
+  @State private var shared: SharedText?
   @State private var confirmingDelete = false
 
   /// The name comes from the store, not the model's copy: Rename writes there.
@@ -65,6 +67,7 @@ struct SheetScreen: View {
     }
     .sheet(isPresented: $tagsOpen) { TagsSheet(target: .sheet(id)) }
     .sheet(isPresented: $settingsOpen) { SettingsSheet() }
+    .sheet(item: $shared) { ActivityView(items: [$0.text]) }
     .confirmationDialog(
       "Delete “\(name)”?", isPresented: $confirmingDelete, titleVisibility: .visible
     ) {
@@ -202,8 +205,13 @@ struct SheetScreen: View {
     // The link a calculation shares is a page the share API draws, and that
     // API knows nothing of sheets; a sheet goes out as text any spreadsheet
     // can take.
-    ShareLink(item: model.sheet.plainText) {
-      Label("Share…", systemImage: "square.and.arrow.up")
+    //
+    // Presented as the calculation's share sheet is, not with a `ShareLink`:
+    // on an iPad that opens a popover anchored to this menu item, which has
+    // gone by the time the popover arrives, and it comes up empty.
+    Button("Share…", systemImage: "square.and.arrow.up") {
+      model.done()
+      shared = SharedText(text: model.sheet.plainText)
     }
     Toggle(
       "Column totals", systemImage: "sum",
@@ -244,4 +252,10 @@ private struct WindowProbe: UIViewRepresentable {
       DispatchQueue.main.async { [weak self] in self?.onJoin() }
     }
   }
+}
+
+/// Text that can drive `.sheet(item:)`.
+private struct SharedText: Identifiable {
+  let id = UUID()
+  let text: String
 }
