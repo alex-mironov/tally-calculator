@@ -724,7 +724,7 @@ public final class TallyStore {
   }
 
   /// Start a fresh, unsaved tab, in place of whatever is open: a sheet is
-  /// left, a calculation is filed.
+  /// left, a calculation is filed, scratch (`isScratch`) is dropped.
   public func newTab() {
     leaveSheet()
     fileCalculation()
@@ -743,14 +743,34 @@ public final class TallyStore {
    new tab came back after a relaunch as that saved tab's only line.
    */
   private func fileCalculation() {
-    commitActive()  // never lose the tab being left
+    // Scratch is in no snapshot, so there is nothing to fold and nothing to
+    // save: it goes when the live list empties.
+    let scratch = isScratch
+    if !scratch { commitActive() }  // never lose the tab being left
     activeID = nil
     tabName = ""
     tags = []
     setEntries([])
     // An unsaved tab's live saves leave the archive alone (`saveLiveTab`), so
     // the fold of the tab just left is saved here.
-    saveTabs()
+    if !scratch { saveTabs() }
+  }
+
+  /**
+   A quick sum nobody kept: one line with no note, on a tab that was never
+   saved, named or tagged. Starting afresh drops it instead of filing it —
+   filed, every "what is 15% of 80" became a row in Saved named for the day,
+   and the calculations worth coming back to were lost among them.
+
+   Anything more is kept as ever: a second line, a note, a name or a tag each
+   say the calculation was more than a number read off the screen. So is
+   opening another tab or a shared one, which still file whatever is left
+   (`openTab`, `importTab`): going to look something up is not starting again.
+   */
+  private var isScratch: Bool {
+    guard activeID == nil, entries.count == 1, tags.isEmpty else { return false }
+    return tabName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && entries[0].note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   /**
@@ -759,8 +779,9 @@ public final class TallyStore {
    A launch is the only time this runs. Coming back from the background is the
    same process picking up where it left off — a hop to Messages to copy a
    number must find the sum as it was — so nothing here is tied to the scene
-   going active. Whatever was on screen is filed by `newTab` (named for the day
-   if it had no name), so it is one tap away in Saved.
+   going active. Whatever was on screen is filed as `newTab` files it (named
+   for the day if it had no name), so it is one tap away in Saved — unless it
+   was scratch (`isScratch`), which is dropped.
 
    Left alone:
    - an open sheet, which is still open: there is no calculation behind it to

@@ -68,7 +68,8 @@ extension CalculatorScreen {
     }
   }
 
-  /// A fresh calculation — the working one is filed, not lost.
+  /// A fresh calculation — the working one is filed, not lost, unless it was
+  /// a single bare line (`TallyStore.isScratch`).
   private func newCalculation() {
     Haptic.tap.play()
     store.newTab()

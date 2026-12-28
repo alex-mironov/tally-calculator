@@ -181,12 +181,95 @@ struct StoreTests {
   @Test("an unsaved tab is filed rather than dropped when a new one starts")
   func unsavedTabIsFiled() {
     let (store, _) = makeStore()
-    store.setEntries([Entry(id: "e1", value: 3)])
+    store.setEntries([Entry(id: "e1", value: 3), Entry(id: "e2", value: 4)])
     #expect(store.tabs.isEmpty)
     store.newTab()
     #expect(store.tabs.count == 1)
     // It took today's date as a name, having never been given one.
     #expect(!store.tabs[0].name.isEmpty)
+  }
+
+  // MARK: - Scratch
+
+  @Test("one line nobody kept is dropped, not filed, when a new tab starts")
+  func scratchIsDropped() {
+    let (store, backing) = makeStore()
+    store.setEntries([Entry(id: "e1", expr: "80×0.15", value: 0)])
+    let epoch = store.tabEpoch
+    store.newTab()
+    #expect(store.entries.isEmpty)
+    #expect(store.tabs.isEmpty)
+    #expect(store.tabEpoch == epoch + 1)  // the screen still learns of the swap
+    // Nor is an archive written for it.
+    #expect(backing.values[StorageKey.tabs.rawValue] == nil)
+
+    // Gone for good, not waiting on disk for the next launch.
+    let relaunched = TallyStore(storage: Storage(local: backing), seeded: false)
+    relaunched.load()
+    #expect(relaunched.entries.isEmpty)
+    #expect(relaunched.tabs.isEmpty)
+  }
+
+  @Test("a note, a name, a tag or a second line each make a tab worth filing")
+  func scratchIsOnlyABareLine() {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", note: "Deposit", value: 300)])
+    store.newTab()
+    #expect(store.tabs.count == 1)
+
+    store.setEntries([Entry(id: "e2", value: 3)])
+    store.setTabName("Fuel")
+    store.newTab()
+    #expect(store.tabs.map(\.name).contains("Fuel"))
+
+    store.setEntries([Entry(id: "e3", value: 3)])
+    store.setTags(["Trip"])
+    store.newTab()
+    #expect(store.tabs.count == 3)
+
+    store.setEntries([Entry(id: "e4", value: 3), Entry(id: "e5", value: 4)])
+    store.newTab()
+    #expect(store.tabs.count == 4)
+
+    // A note of nothing but spaces is no note.
+    store.setEntries([Entry(id: "e6", note: "  ", value: 3)])
+    store.newTab()
+    #expect(store.tabs.count == 4)
+  }
+
+  @Test("a saved tab cut down to one line is still folded back, not dropped")
+  func savedTabIsNeverScratch() {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 5), Entry(id: "e2", value: 7)])
+    store.saveDraft()
+    let saved = store.activeID!
+    store.delete(id: "e2")
+    store.newTab()
+    #expect(store.tabs.first { $0.id == saved }?.entries.map(\.id) == ["e1"])
+  }
+
+  @Test("opening a saved tab still files one line left on screen")
+  func openingFilesScratch() {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1), Entry(id: "e2", value: 2)])
+    store.saveDraft(name: "Kept")
+    let kept = store.activeID!
+    store.newTab()
+
+    // Going to look something up is not starting again.
+    store.setEntries([Entry(id: "e3", value: 9)])
+    store.openTab(id: kept)
+    #expect(store.tabs.count == 2)
+    #expect(store.tabs.contains { $0.entries.map(\.id) == ["e3"] })
+  }
+
+  @Test("opening a sheet drops scratch as starting a new tab does")
+  func sheetDropsScratch() {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 9)])
+    store.newSheet()
+    #expect(store.entries.isEmpty)
+    #expect(store.tabs.isEmpty)
   }
 
   @Test("the active tab's live edits are folded into `tabs` on read")
@@ -279,7 +362,9 @@ struct StoreTests {
   func filedTabsAreToldApart() {
     let (store, _) = makeStore()
     for value in 1...3 {
-      store.setEntries([Entry(id: "e\(value)", value: Double(value))])
+      store.setEntries([
+        Entry(id: "e\(value)", value: Double(value)), Entry(id: "e\(value)0", value: 1),
+      ])
       store.newTab()  // files it, as "+" and a launch do
     }
     // An unnamed import files the tab being left first, then names itself.
@@ -331,6 +416,24 @@ struct StoreTests {
     relaunched.append(Entry(id: "e9", value: 9))
     relaunched.startFresh()
     #expect(relaunched.entries.map(\.id) == ["e9"])
+  }
+
+  @Test("a launch drops one line nobody kept, and files nothing for it")
+  func launchDropsScratch() {
+    let (store, backing) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 3)])
+
+    let relaunched = TallyStore(storage: Storage(local: backing), seeded: false)
+    relaunched.load()
+    #expect(relaunched.entries.map(\.id) == ["e1"])
+    relaunched.startFresh()
+    #expect(relaunched.entries.isEmpty)
+    #expect(relaunched.tabs.isEmpty)
+
+    // And it does not come back at the launch after.
+    let again = TallyStore(storage: Storage(local: backing), seeded: false)
+    again.load()
+    #expect(again.entries.isEmpty)
   }
 
   @Test("a launch leaves a saved tab's edits in it, and opens on a clean one")
@@ -600,7 +703,7 @@ struct StoreTests {
   func launchElsewhereKeepsTheTab() {
     let (a, b, cloud, local) = twoDevices()
     b.setEntries([Entry(id: "e1", value: 4), Entry(id: "e2", value: 5)])
-    a.setEntries([Entry(id: "e3", value: 9)])
+    a.setEntries([Entry(id: "e3", value: 9), Entry(id: "e4", value: 1)])
     a.startFresh()  // files A's tab, pushing the archive
 
     b.apply(.tabs, cloud.values[StorageKey.tabs.rawValue])

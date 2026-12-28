@@ -603,7 +603,7 @@ struct SheetTests {
   func relaunch() {
     let backing = MemoryStore()
     let store = makeStore(backing)
-    store.setEntries([Entry(id: "e1", value: 4)])
+    store.setEntries([Entry(id: "e1", value: 4), Entry(id: "e2", value: 5)])
     let id = typedSheet(store)
 
     let second = makeStore(backing)
