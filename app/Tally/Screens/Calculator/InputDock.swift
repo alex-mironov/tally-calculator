@@ -88,6 +88,10 @@ struct InputDock<Keys: View>: View {
     let text = line.text
     let result = trailing(text)
     let matches = noteOpen ? suggestions(line.note) : []
+    // The row keeps its place for as long as the field is open and there is
+    // any note to offer, matches or none (see `suggestionRow`). An empty note
+    // matches every candidate, so asking with one asks whether there are any.
+    let offers = noteOpen && (!matches.isEmpty || !suggestions("").isEmpty)
     let size = Draft.fontSize(for: text, nameFor: nameFor)
     let regroup = noteOpen ? nil : regrouping(text)
 
@@ -96,7 +100,7 @@ struct InputDock<Keys: View>: View {
         if showsGrabber { grabber } else { Color.clear.frame(height: Space.s2) }
         if let regroup { regroupChip(regroup) }
         entryRow(trailing: result)
-        if noteOpen && !matches.isEmpty { suggestionRow(matches) }
+        if offers { suggestionRow(matches) }
       }
       // The grabber and the entry row are the handle: a vertical drag from
       // either stows or raises the keys, the way the seam did.
@@ -304,8 +308,17 @@ struct InputDock<Keys: View>: View {
     }
   }
 
-  /// Up to three recent notes, as tonal chips. Picking one fills the note and
-  /// closes the field, as the design's does — a suggestion is a whole answer.
+  /**
+   Up to three recent notes, as tonal chips. Picking one fills the note and
+   closes the field, as the design's does — a suggestion is a whole answer.
+
+   The row stands at its full height with nothing in it once what is typed
+   matches no note. It used to go with its last chip, and the dock is laid out
+   from the keyboard up: the first letter that matched nothing dropped the
+   field being typed in by the row's 40pt, with the grabber and the list above
+   it, and deleting that letter threw them all back up. Nothing typing does is
+   animated (Motion.swift), so each was a jump under the caret.
+   */
   private func suggestionRow(_ suggestions: [String]) -> some View {
     ScrollView(.horizontal) {
       HStack(spacing: Space.s2) {
@@ -331,6 +344,8 @@ struct InputDock<Keys: View>: View {
       .padding(.horizontal, Space.s1)
     }
     .scrollIndicators(.hidden)
+    // The chips' height, held when there are none.
+    .frame(height: Space.s8)
     .padding(.top, Space.s2)
     .transition(.opacity)
   }
