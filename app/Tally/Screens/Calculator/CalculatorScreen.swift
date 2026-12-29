@@ -104,6 +104,9 @@ struct CalculatorScreen: View {
   /// into the draft, or unlinks it. The keypad folds to the operators
   /// meanwhile; "123" (or a digit from a keyboard) ends it.
   @State var referencing = false
+  /// Set as link mode ends: the line the list goes back to, now that the full
+  /// pad covers the foot of it again. The list clears it once it has.
+  @State var returnTo: String?
   /// "Updated ⑤ Taxi tip": a commit moved the lines built on it.
   @State var notice: Notice?
   /// A line other lines link, waiting on the user's word before it goes.
@@ -212,6 +215,7 @@ struct CalculatorScreen: View {
     // tab anyway, but the toast shouldn't offer what it can't do.
     .onChange(of: store.tabEpoch) {
       clearDraft()
+      returnTo = nil  // a page just opened rests where it opened
       undo = nil
     }
     // A hardware keyboard drives the pad. Nearly free, and on an iPad — where

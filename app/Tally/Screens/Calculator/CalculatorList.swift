@@ -108,14 +108,25 @@ extension CalculatorScreen {
           guard let id else { return }
           withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(id, anchor: .bottom) }
         }
-        // ↵ in link mode commits *and* ends the mode, so the full pad is back
-        // in the same update and the list loses ~200pt of height. The scroll
-        // above is asked for while the list is still its taller self — where
-        // the new line is already in view, so it is a no-op — and the line
-        // then sat behind the dock. So a list that gets shorter while a line
-        // is still fresh brings it into view again, against the height it now
-        // has. Only shorter: a list growing (the keys being stowed) hides
-        // nothing.
+        // Out of link mode, back to where the typing is (see
+        // `setReferencing`). The last line goes to the foot of the list; one
+        // being edited moves only as far as it takes to be seen.
+        .onChange(of: returnTo) { _, id in
+          guard let id else { return }
+          returnTo = nil
+          let anchor: UnitPoint? = id == store.entries.last?.id ? .bottom : nil
+          // A turn of the run loop later, for the reason given below.
+          Task {
+            withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(id, anchor: anchor) }
+          }
+        }
+        // A commit can bring the full pad back in the same update, and the
+        // list loses ~200pt of height. The scroll to the new line is asked
+        // for while the list is still its taller self — where the line is
+        // already in view, so it is a no-op — and the line then sat behind
+        // the dock. So a list that gets shorter while a line is still fresh
+        // brings it into view again, against the height it now has. Only
+        // shorter: a list growing (the keys being stowed) hides nothing.
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { old, new in
           guard new < old, let id = justAddedID else { return }
           // A turn of the run loop later: SwiftUI knows the new height here,

@@ -128,8 +128,8 @@ extension CalculatorScreen {
     draft = ""
     note = ""
     noteOpen = false
+    setReferencing(false)  // reads `editingID`, so ahead of clearing it
     editingID = nil
-    setReferencing(false)
   }
 
   /**
@@ -145,6 +145,11 @@ extension CalculatorScreen {
    0.26s, and the pad's measured height a layout pass after both, so the digit
    rows were still travelling up to ~224pt as the next one was tapped (and
    hit-testing already used where they would end up).
+
+   The list goes back too: to the line being edited, or to the last one. It
+   grew by the digit rows' height as the pad folded and loses it again here
+   from the foot, so its last lines ended up behind the dock — even with
+   nothing scrolled — and the lines to link are often far up the tab.
    */
   func setReferencing(_ on: Bool) {
     guard on != referencing else { return }
@@ -157,6 +162,7 @@ extension CalculatorScreen {
       }
     } else {
       referencing = false
+      returnTo = editingID ?? store.entries.last?.id
     }
   }
 
