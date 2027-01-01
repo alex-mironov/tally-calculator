@@ -1,21 +1,52 @@
 {
-  "fill" : {
-    "automatic-gradient" : "extended-srgb:0.03922,0.03922,0.03922,1.00000"
-  },
+  "fill-specializations" : [
+    {
+      "value" : {
+        "solid" : "extended-srgb:0.03922,0.03922,0.03922,1.00000"
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "solid" : "extended-srgb:0.03922,0.03922,0.03922,1.00000"
+      }
+    }
+  ],
   "groups" : [
     {
       "layers" : [
         {
-          "image-name" : "tally-ledger.png",
-          "name" : "tally-ledger"
+          "fill" : {
+            "solid" : "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+          },
+          "glass" : false,
+          "image-name" : "return-key.svg",
+          "name" : "return-key"
+        },
+        {
+          "fill" : {
+            "solid" : "extended-srgb:0.55686,0.55686,0.55686,1.00000"
+          },
+          "glass" : false,
+          "image-name" : "operator-key.svg",
+          "name" : "operator-key"
+        },
+        {
+          "fill" : {
+            "solid" : "extended-srgb:0.29020,0.29020,0.29020,1.00000"
+          },
+          "glass" : false,
+          "image-name" : "number-keys.svg",
+          "name" : "number-keys"
         }
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.5
+        "opacity" : 0
       },
+      "specular" : false,
       "translucency" : {
-        "enabled" : true,
+        "enabled" : false,
         "value" : 0.5
       }
     }
