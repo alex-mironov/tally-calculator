@@ -131,24 +131,20 @@ struct SavedScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .modifier(SavedSearch(query: $query, inColumn: placement != .pushed))
     .toolbar {
-      // The two things the calculator's "+" can start, as a plain menu: here
-      // neither is the default. Either one opens at home.
+      // Home's "+", by the same rule: a tap starts a calculation, touch and
+      // hold offers a sheet as well. Either one opens at home.
       ToolbarItem(placement: .topBarTrailing) {
-        Menu {
-          NewMenuItems(
-            onCalculation: {
-              Haptic.tap.play()  // the same tick as the "+" on the tab
-              store.newTab()
-              finish()
-            },
-            onSheet: {
-              Haptic.tap.play()
-              store.newSheet()
-              finish()
-            })
-        } label: {
-          Label("New", systemImage: "plus")
-        }
+        NewButton(
+          onCalculation: {
+            Haptic.tap.play()  // the same tick as the "+" on the tab
+            store.newTab()
+            finish()
+          },
+          onSheet: {
+            Haptic.tap.play()
+            store.newSheet()
+            finish()
+          })
       }
     }
     .sheet(isPresented: $renameOpen) { RenameSheet(name: store.tabName) }

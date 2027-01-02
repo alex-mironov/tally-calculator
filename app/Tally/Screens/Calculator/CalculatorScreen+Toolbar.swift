@@ -48,8 +48,11 @@ extension CalculatorScreen {
       // together on the leading edge — the archive, and a fresh calculation —
       // and the calculation's name on the trailing edge as the menu of what
       // can be done to it. In landscape the archive is on screen as the
-      // sidebar, with its own "+", so the bar is left to the name alone (and
-      // no sidebar toggle: the column is the layout, not a panel to put away).
+      // sidebar, so there is no door (and no sidebar toggle: the column is
+      // the layout, not a panel to put away). The "+" stays, beside the name:
+      // the sidebar has one of its own, but this bar is where it is on every
+      // other screen, and the leading edge here would put the two side by
+      // side across the divider.
       if layout != .padLandscape {
         ToolbarItem(placement: .topBarLeading) {
           SavedDoor(layout: layout, open: { openSaved?() })
@@ -61,6 +64,11 @@ extension CalculatorScreen {
         ToolbarItem(placement: .topBarLeading) {
           NewButton(onCalculation: newCalculation, onSheet: newSheet)
         }
+      } else {
+        ToolbarItem(placement: .topBarTrailing) {
+          NewButton(onCalculation: newCalculation, onSheet: newSheet)
+        }
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
       }
       ToolbarItem(placement: .topBarTrailing) {
         TitleMenu(title: navigationTitle, kind: "calculation") { moreMenu }

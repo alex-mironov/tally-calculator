@@ -127,23 +127,17 @@ struct SheetScreen: View {
   @ToolbarContentBuilder
   private var toolbar: some ToolbarContent {
     // The calculator's leading side, landscape's exception included: there the
-    // sidebar is on screen, with its own "+".
+    // sidebar is on screen, so there is no door, and the "+" sits beside the
+    // name (CalculatorScreen+Toolbar, on why).
     if layout != .padLandscape {
       ToolbarItem(placement: .topBarLeading) {
         SavedDoor(layout: layout, open: showSaved)
       }
       ToolbarSpacer(.fixed, placement: .topBarLeading)
-      ToolbarItem(placement: .topBarLeading) {
-        NewButton(
-          onCalculation: {
-            Haptic.tap.play()
-            store.newTab()
-          },
-          onSheet: {
-            Haptic.tap.play()
-            store.newSheet()
-          })
-      }
+      ToolbarItem(placement: .topBarLeading) { newButton }
+    } else {
+      ToolbarItem(placement: .topBarTrailing) { newButton }
+      ToolbarSpacer(.fixed, placement: .topBarTrailing)
     }
     ToolbarItem(placement: .topBarTrailing) {
       TitleMenu(title: name, kind: "sheet", maxWidth: titleWidth) {
@@ -164,6 +158,18 @@ struct SheetScreen: View {
         .accessibilityLabel("Done")
       }
     }
+  }
+
+  private var newButton: some View {
+    NewButton(
+      onCalculation: {
+        Haptic.tap.play()
+        store.newTab()
+      },
+      onSheet: {
+        Haptic.tap.play()
+        store.newSheet()
+      })
   }
 
   /// On a phone the name gives way to Done: at its full width the four would

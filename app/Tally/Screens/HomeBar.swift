@@ -1,6 +1,8 @@
 // HomeBar.swift — the parts of the navigation bar that a calculation and a
 // sheet share: the door to Saved and the "+" on the leading edge, the name as
-// a menu on the trailing one, and the two places that menu can go.
+// a menu on the trailing one, and the two places that menu can go. In
+// landscape on an iPad the archive is the sidebar, so there is no door, and
+// the "+" moves across to sit beside the name.
 //
 // Each screen composes its own `.toolbar` from these. They take closures
 // rather than the store, so a bar item never depends on the environment
@@ -27,7 +29,9 @@ struct SavedDoor: View {
 
 /**
  The "+". A tap starts a calculation, always; touch and hold offers a sheet as
- well.
+ well. One rule wherever there is a "+": on home's bar in every layout, and in
+ Saved, whose "+" used to be a plain menu that made a calculation cost two
+ taps.
 
  A plain bar item, so the bar draws it in its own Liquid Glass, as it draws the
  archive door beside it and the title menu across from it. It used to be the
@@ -42,7 +46,8 @@ struct NewButton: View {
 
   var body: some View {
     Menu {
-      NewMenuItems(onCalculation: onCalculation, onSheet: onSheet)
+      Button("Calculation", systemImage: "plus.forwardslash.minus", action: onCalculation)
+      Button("Sheet", systemImage: "tablecells", action: onSheet)
     } label: {
       Label("New calculation", systemImage: "plus")
     } primaryAction: {
@@ -50,17 +55,6 @@ struct NewButton: View {
     }
     // The hold is out of sight, and further out of reach by VoiceOver.
     .accessibilityAction(named: "New sheet", onSheet)
-  }
-}
-
-/// The two things there are to start, here and in Saved's "+".
-struct NewMenuItems: View {
-  let onCalculation: () -> Void
-  let onSheet: () -> Void
-
-  var body: some View {
-    Button("Calculation", systemImage: "plus.forwardslash.minus", action: onCalculation)
-    Button("Sheet", systemImage: "tablecells", action: onSheet)
   }
 }
 
