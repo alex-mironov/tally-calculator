@@ -572,8 +572,26 @@ public final class TallyStore {
     return name
   }
 
-  /// Delete a catalog tag and cascade the removal to every tab that used it.
-  public func removeCatalogTag(_ name: String) {
+  /**
+   Delete a catalog tag and cascade the removal to every tab and sheet that
+   used it. Nothing asks first, so the receipt is what makes it safe: `restore`
+   puts the tag back in the catalog and on everything it was taken off.
+   */
+  @discardableResult
+  public func removeCatalogTag(_ name: String) -> DeletedTag? {
+    // Where it sat, before it goes. Through `tabs`, so the open tab is read
+    // with its live tags, which the archive's copy may be behind.
+    let index = catalog.firstIndex(of: name)
+    var onTabs: [String: Int] = [:]
+    for tb in tabs {
+      if let at = tb.resolvedTags.firstIndex(of: name) { onTabs[tb.id] = at }
+    }
+    var onSheets: [String: Int] = [:]
+    for sh in sheets + (missingSheet.map { [$0] } ?? []) {
+      if let at = sh.tags.firstIndex(of: name) { onSheets[sh.id] = at }
+    }
+    let unsaved = activeID == nil ? tags.firstIndex(of: name) : nil
+
     catalog.removeAll { $0 == name }
     rawTabs = rawTabs.map { tb in
       let next = tb.resolvedTags.filter { $0 != name }
@@ -592,6 +610,91 @@ public final class TallyStore {
     saveCatalog()
     saveLive()
     saveTabs()
+
+    guard index != nil || !onTabs.isEmpty || !onSheets.isEmpty || unsaved != nil else {
+      return nil
+    }
+    return DeletedTag(
+      name: name, index: index, tabs: onTabs, sheets: onSheets, unsaved: unsaved, epoch: tabEpoch)
+  }
+
+  /**
+   Undo a `removeCatalogTag`: the tag is back in the catalog where it stood,
+   and back on every tab and sheet that carried it, in its old place among
+   their tags.
+
+   Whatever has gone since stays gone — a tab deleted meanwhile is not brought
+   back to be tagged. And if the name has been made again in the meantime,
+   perhaps in another case, that spelling is the tag now and is what goes back
+   on, rather than a second tag beside it.
+   */
+  public func restore(_ deleted: DeletedTag) {
+    let name: String
+    if let existing = catalog.first(where: { $0.lowercased() == deleted.name.lowercased() }) {
+      name = existing
+    } else {
+      name = deleted.name
+      catalog.insert(name, at: min(deleted.index ?? catalog.count, catalog.count))
+    }
+    let put = { (tags: [String], at: Int) -> [String] in
+      guard !tags.contains(name) else { return tags }
+      var out = tags
+      out.insert(name, at: min(at, out.count))
+      return out
+    }
+
+    // The open tab's tags are the live ones; the archive's copy of it is
+    // folded from them on read, and is left alone here.
+    rawTabs = rawTabs.map { tb in
+      guard tb.id != activeID, let at = deleted.tabs[tb.id] else { return tb }
+      return tb.migrated(to: put(tb.resolvedTags, at))
+    }
+    if let id = activeID, let at = deleted.tabs[id] {
+      tags = put(tags, at)
+    } else if let at = deleted.unsaved, deleted.epoch == tabEpoch {
+      // Still the tab it was taken off, saved since or not.
+      tags = put(tags, at)
+    }
+
+    if !deleted.sheets.isEmpty {
+      let next = sheets.map { sh -> Sheet in
+        guard let at = deleted.sheets[sh.id] else { return sh }
+        var sh = sh
+        sh.tags = put(sh.tags, at)
+        return sh
+      }
+      if next != sheets {
+        sheets = next
+        saveSheets()
+      }
+      if let missing = missingSheet, let at = deleted.sheets[missing.id] {
+        missingSheet?.tags = put(missing.tags, at)
+      }
+    }
+    saveCatalog()
+    saveLive()
+    saveTabs()
+  }
+
+  /// The receipt for a deleted tag: its name, its place in the catalog, and
+  /// where it sat on everything that carried it.
+  public struct DeletedTag: Equatable, Sendable {
+    public let name: String
+    /// Its place in the catalog. Nil if it was on tabs without being in it.
+    let index: Int?
+    /// By tab id: where it stood among that tab's tags.
+    let tabs: [String: Int]
+    /// The same, by sheet id.
+    let sheets: [String: Int]
+    /// Where it stood on the open tab, if that tab had not been saved.
+    let unsaved: Int?
+    /// The tab open at the time, as `tabEpoch` numbered it.
+    let epoch: Int
+
+    /// How many calculations it was taken off, the unsaved one included.
+    public var calculations: Int { tabs.count + (unsaved == nil ? 0 : 1) }
+    /// How many sheets.
+    public var sheetCount: Int { sheets.count }
   }
 
   /// Rename a catalog tag and cascade the new name through every tab.
@@ -807,9 +910,20 @@ public final class TallyStore {
   /// the user has started since.
   private var startedFresh = false
 
-  public func deleteTab(id: String) {
+  /**
+   Delete a saved tab. Deleting the open one leaves the editor on a new,
+   empty calculation. Nothing asks first: the receipt is what `restore` needs
+   to put the tab back.
+   */
+  @discardableResult
+  public func deleteTab(id: String) -> DeletedTab? {
+    // Through `tabs`, so the open tab goes into the receipt with its live
+    // edits rather than as the archive last had it.
+    let folded = tabs
+    let index = folded.firstIndex { $0.id == id }
+    let wasOpen = id == activeID
     rawTabs.removeAll { $0.id == id }
-    if id == activeID {
+    if wasOpen {
       activeID = nil
       setEntries([])
       tabName = ""
@@ -818,6 +932,54 @@ public final class TallyStore {
     }
     saveLive()
     saveTabs()
+    guard let index else { return nil }
+    return DeletedTab(tab: folded[index], index: index, wasOpen: wasOpen, epoch: tabEpoch)
+  }
+
+  /**
+   Undo a `deleteTab`: the tab is back in the archive as it was, date and all,
+   so it returns to its own place in Saved.
+
+   If it was the one on screen, and nothing has been started in the empty
+   calculation the delete left, it is opened again. Once something has, it is
+   only filed — the undo must not take what is being typed off the screen.
+   A tag deleted meanwhile does not come back with it: a tab may only carry
+   catalog names.
+   */
+  public func restore(_ deleted: DeletedTab) {
+    guard !rawTabs.contains(where: { $0.id == deleted.tab.id }) else { return }
+    var tab = deleted.tab
+    let kept = tab.resolvedTags.filter(catalog.contains)
+    if kept != tab.resolvedTags { tab = tab.migrated(to: kept) }
+    rawTabs.insert(tab, at: min(deleted.index, rawTabs.count))
+
+    if deleted.wasOpen, deleted.epoch == tabEpoch, homeIsUntouched {
+      // Active before the lines go live, as in `openTab`.
+      activeID = tab.id
+      tabName = tab.name
+      tags = tab.resolvedTags
+      setEntries(tab.entries)
+      saveLive()
+      swapTab()
+    } else {
+      saveTabs()
+    }
+  }
+
+  /// The receipt for a deleted tab: the tab, and where it stood.
+  public struct DeletedTab: Equatable, Sendable {
+    public let tab: Tab
+    let index: Int
+    /// It was the tab on screen.
+    let wasOpen: Bool
+    /// The empty tab the delete left, as `tabEpoch` numbered it.
+    let epoch: Int
+  }
+
+  /// Home is the new calculation a delete left, with nothing done to it: no
+  /// line, no name, no tag, and no sheet open in its place.
+  private var homeIsUntouched: Bool {
+    openSheetID == nil && activeID == nil && entries.isEmpty && tabName.isEmpty && tags.isEmpty
   }
 
   /**
@@ -1000,19 +1162,59 @@ public final class TallyStore {
     saveSheets()
   }
 
-  /// Deleting the open sheet leaves home on a new calculation.
-  public func deleteSheet(id: String) {
-    if id == openSheetID {
-      // Not `leaveSheet`: what the screen still holds must not be filed again.
+  /**
+   Delete a sheet. Deleting the open one leaves home on a new calculation.
+   Nothing asks first: the receipt is what `restore` needs to put it back.
+
+   No receipt for a sheet that was not filed — the open one, already dropped
+   by another device's push. There is nothing here to put back.
+   */
+  @discardableResult
+  public func deleteSheet(id: String) -> DeletedSheet? {
+    let wasOpen = id == openSheetID
+    if wasOpen {
+      // A cell with the caret in it is written first, while the sheet is
+      // still the open one, so the receipt holds everything that was typed.
+      // Not `leaveSheet` after that: nothing the screen does as it goes may
+      // file the sheet again.
+      flushOpenSheet?()
       flushOpenSheet = nil
       openSheetID = nil
       missingSheet = nil
       saveLive()
       swapTab()
     }
-    guard sheets.contains(where: { $0.id == id }) else { return }
-    sheets.removeAll { $0.id == id }
+    guard let index = sheets.firstIndex(where: { $0.id == id }) else { return nil }
+    let sheet = sheets.remove(at: index)
     saveSheets()
+    return DeletedSheet(sheet: sheet, index: index, wasOpen: wasOpen, epoch: tabEpoch)
+  }
+
+  /**
+   Undo a `deleteSheet`: the sheet is filed again as it was, date and all, and
+   opened again if it was the one on screen and nothing has been started in
+   the calculation the delete left (as `restore` does for a tab).
+   */
+  public func restore(_ deleted: DeletedSheet) {
+    guard sheet(id: deleted.sheet.id) == nil else { return }
+    var sh = deleted.sheet
+    sh.tags = sh.tags.filter(catalog.contains)
+    sheets.insert(sh, at: min(deleted.index, sheets.count))
+    saveSheets()
+    guard deleted.wasOpen, deleted.epoch == tabEpoch, homeIsUntouched else { return }
+    openSheetID = sh.id
+    saveLive()
+    swapTab()
+  }
+
+  /// The receipt for a deleted sheet: the sheet, and where it stood.
+  public struct DeletedSheet: Equatable, Sendable {
+    public let sheet: Sheet
+    let index: Int
+    /// It was the sheet on screen.
+    let wasOpen: Bool
+    /// The calculation the delete left, as `tabEpoch` numbered it.
+    let epoch: Int
   }
 
   /// A new sheet nobody typed in is not worth a row in Saved.

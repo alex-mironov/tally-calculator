@@ -3,7 +3,8 @@
 // Swipe left for Delete, swipe right for Tags, long-press for the context menu:
 // Open · Edit tags · Delete, as tally-saved-r.jsx has it. "Edit tags" opens the
 // tag catalog as a picker sheet for this calculation — the same sheet the
-// calculator's "Tags…" opens. Delete asks first, whichever way it is reached.
+// calculator's "Tags…" opens. Delete is immediate whichever way it is reached,
+// and the screen offers to undo it.
 //
 // The menu used to carry a Tags ▸ submenu as a quick path, a checkmark per
 // catalog tag. v2 drops it: the sheet is one tap further and is the whole
@@ -23,7 +24,7 @@ struct SavedRow: View {
   /// This calculation is the one currently open on the calculator.
   let isOpen: Bool
   var onOpen: () -> Void
-  /// Ask to delete. The screen confirms before anything is removed.
+  /// Delete it. The screen offers an Undo once it has gone.
   var onDelete: () -> Void
   var onEditTags: () -> Void
 
@@ -86,11 +87,11 @@ struct SavedRow: View {
     // the design has it: the "Open" badge carries the accent.
     .listRowBackground(isOpen ? t.rowSel : t.card)
     .listRowSeparatorTint(t.line)
-    // Not `role: .destructive`: that role tells the list the row is already
-    // gone, and it animates out before the confirmation has been answered. A
-    // plain button in the system red keeps the row until it really is deleted.
+    // Destructive, now that nothing asks first: the role tells the list the
+    // row is gone, and by then it is. Not on a full swipe, though — a whole
+    // calculation should take a deliberate tap, even with an Undo behind it.
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-      Button(action: onDelete) { Label("Delete", systemImage: "trash") }
+      Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
         .tint(t.danger)
     }
     // A visible affordance for tagging, so it isn't hidden behind the

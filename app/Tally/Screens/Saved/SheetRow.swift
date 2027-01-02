@@ -13,7 +13,7 @@ struct SheetRow: View {
   /// This sheet is the one open at home.
   let isOpen: Bool
   var onOpen: () -> Void
-  /// Ask to delete. The screen confirms before anything is removed.
+  /// Delete it. The screen offers an Undo once it has gone.
   var onDelete: () -> Void
   var onEditTags: () -> Void
 
@@ -63,9 +63,9 @@ struct SheetRow: View {
     .onTapGesture(perform: onOpen)
     .listRowBackground(isOpen ? t.rowSel : t.card)
     .listRowSeparatorTint(t.line)
-    // A plain button in the system red, not `role: .destructive`: see SavedRow.
+    // Destructive, but not on a full swipe: see SavedRow.
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-      Button(action: onDelete) { Label("Delete", systemImage: "trash") }
+      Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
         .tint(t.danger)
     }
     .swipeActions(edge: .leading, allowsFullSwipe: false) {

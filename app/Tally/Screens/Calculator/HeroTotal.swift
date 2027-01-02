@@ -158,17 +158,21 @@ struct CopiedToast: View {
 }
 
 /// "Line deleted · Undo" — the undo as a cta pill inside the capsule
-/// (tally-app-v2.jsx, the toast's `undo` arm). ⌘Z presses it.
+/// (tally-app-v2.jsx, the toast's `undo` arm). ⌘Z presses it. The same toast
+/// says "Deleted “Budget”" for a sheet deleted from its own menu.
 struct UndoToast: View {
+  var text = "Line deleted"
+  var hint = "Puts the line back"
   var onUndo: () -> Void
 
   @Environment(\.theme) private var t
 
   var body: some View {
     HStack(spacing: Space.s3) {
-      Text("Line deleted")
+      Text(text)
         .tallyFont(TallyFont.textMedium, 14)
         .foregroundStyle(t.ink)
+        .lineLimit(1)
       Button(action: onUndo) {
         Text("Undo")
           .tallyFont(TallyFont.textSemi, 14)
@@ -182,7 +186,7 @@ struct UndoToast: View {
       }
       .buttonStyle(.plain)
       .keyboardShortcut("z", modifiers: .command)
-      .accessibilityHint("Puts the line back")
+      .accessibilityHint(hint)
     }
     // The design's 5 / 5 / 5 / 14, on the grid: the pill's 4 all round, the
     // label's 16 on the leading side as the copied toast has.
@@ -242,12 +246,15 @@ extension CalculatorScreen {
   /// The toast showing, if any: one at a time, in this order.
   private enum ShownToast: Equatable {
     case copied, undo
+    /// A sheet deleted from its own menu, which can still be put back.
+    case restore(UndoOffer)
     case notice(Notice)
   }
 
   private var shownToast: ShownToast? {
     if copied { return .copied }
     if undo != nil, !selectMode { return .undo }
+    if let offer = restorable.wrappedValue, !selectMode { return .restore(offer) }
     if let notice, !selectMode { return .notice(notice) }
     return nil
   }
@@ -303,6 +310,12 @@ extension CalculatorScreen {
         switch toast {
         case .copied: CopiedToast()
         case .undo: UndoToast(onUndo: undoDelete)
+        case .restore(let offer):
+          UndoToast(text: offer.text, hint: "Puts it back") {
+            Haptic.tap.play()
+            offer.undo()
+            withAnimation(Motion.toastOut) { restorable.wrappedValue = nil }
+          }
         case .notice(let notice): NoticeToast(notice: notice)
         }
       }

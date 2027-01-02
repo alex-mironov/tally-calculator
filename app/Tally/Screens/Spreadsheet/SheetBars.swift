@@ -466,33 +466,13 @@ private struct StatsBar: View {
 private struct NoticeBar: View {
   let model: SheetModel
   let notice: SheetModel.Notice
-  @Environment(\.theme) private var t
 
   var body: some View {
-    HStack(spacing: Space.s3) {
-      Text(notice.text)
-        .tallyFont(TallyFont.text, 15)
-        .foregroundStyle(t.ink)
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      Button {
-        Haptic.tap.play()
-        model.undo()
-      } label: {
-        Text("Undo")
-          .tallyFont(TallyFont.textSemi, 15)
-          .foregroundStyle(t.ink)
-          .padding(.horizontal, Space.s4)
-          .frame(minHeight: 44)
-          .background(t.ink.opacity(0.08), in: .capsule)
-          .contentShape(.capsule)
-      }
-      .buttonStyle(.plain)
+    // The bar every delete in the app is taken back from (UndoBar).
+    UndoBar(text: notice.text) {
+      Haptic.tap.play()
+      model.undo()
     }
-    .padding(.leading, Space.s5)
-    .padding(.trailing, Space.s1)
-    .frame(height: 52)
-    .glassEffect(.regular, in: .capsule)
     .task(id: notice.id) {
       try? await Task.sleep(for: .seconds(5))
       model.dismissNotice(notice.id)

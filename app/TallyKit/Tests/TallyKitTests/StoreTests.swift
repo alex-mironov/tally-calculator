@@ -495,6 +495,102 @@ struct StoreTests {
     #expect(store.tabs.isEmpty)
   }
 
+  @Test("restoring a deleted tab files it where it was, as it was")
+  func restoreDeletedTab() throws {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "One", tags: ["Trip"])
+    store.newTab()
+    store.setEntries([Entry(id: "e2", value: 2)])
+    store.saveDraft(name: "Two")
+    store.newTab()
+    let before = store.tabs
+    let one = try #require(before.first { $0.name == "One" })
+
+    let receipt = try #require(store.deleteTab(id: one.id))
+    #expect(store.tabs.map(\.name) == ["Two"])
+    store.restore(receipt)
+    #expect(store.tabs == before)
+    // Not the one on screen, so home is left alone.
+    #expect(store.activeID == nil)
+    // Twice is once.
+    store.restore(receipt)
+    #expect(store.tabs == before)
+  }
+
+  @Test("restoring the open tab opens it again, unless something was started since")
+  func restoreTheOpenTab() throws {
+    let (store, backing) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "One")
+    let id = try #require(store.activeID)
+    // An edit the archive's copy has not been folded with yet.
+    store.append(Entry(id: "e2", value: 2))
+
+    var receipt = try #require(store.deleteTab(id: id))
+    #expect(store.entries.isEmpty)
+    let epoch = store.tabEpoch
+    store.restore(receipt)
+    #expect(store.activeID == id)
+    #expect(store.tabName == "One")
+    #expect(store.entries.map(\.id) == ["e1", "e2"])
+    #expect(store.tabEpoch == epoch + 1)  // the editor is told the page turned
+
+    // And it is what a relaunch finds.
+    let next = TallyStore(storage: Storage(local: backing), seeded: false)
+    next.load()
+    #expect(next.activeID == id)
+    #expect(next.entries.map(\.id) == ["e1", "e2"])
+
+    // A line typed in the calculation the delete left is not taken away.
+    receipt = try #require(store.deleteTab(id: id))
+    store.append(Entry(id: "e3", value: 3))
+    store.restore(receipt)
+    #expect(store.activeID == nil)
+    #expect(store.entries.map(\.id) == ["e3"])
+    #expect(store.tabs.map(\.id) == [id])
+  }
+
+  @Test("a tab restored after its tag was deleted comes back without it")
+  func restoreTabWithoutADeletedTag() throws {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "One", tags: ["Trip", "Food"])
+    store.newTab()
+    let receipt = try #require(store.deleteTab(id: store.tabs[0].id))
+    store.removeCatalogTag("Trip")
+    store.restore(receipt)
+    #expect(store.tabs[0].resolvedTags == ["Food"])
+  }
+
+  @Test("restoring a deleted sheet files it as it was, and opens it if it was open")
+  func restoreDeletedSheet() throws {
+    let (store, _) = makeStore()
+    let id = store.newSheet()
+    store.renameSheet(id: id, to: "Budget")
+    var flushed = 0
+    store.flushOpenSheet = { flushed += 1 }
+    let filed = try #require(store.sheet(id: id))
+
+    // The open one: what the screen still holds is written before it goes.
+    var receipt = try #require(store.deleteSheet(id: id))
+    #expect(flushed == 1)
+    #expect(store.sheets.isEmpty)
+    #expect(store.openSheetID == nil)
+    store.restore(receipt)
+    #expect(store.sheets == [filed])
+    #expect(store.openSheetID == id)
+
+    // From Saved, with a calculation on screen: filed again, home left alone.
+    store.newTab()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    receipt = try #require(store.deleteSheet(id: id))
+    store.restore(receipt)
+    #expect(store.sheets == [filed])
+    #expect(store.openSheetID == nil)
+    #expect(store.entries.map(\.id) == ["e1"])
+  }
+
   // MARK: - Importing a shared snapshot
 
   @Test("an import gets fresh local ids, with its references rewritten")
@@ -547,6 +643,79 @@ struct StoreTests {
     #expect(store.tabs.allSatisfy { !$0.resolvedTags.contains("Trip") })
     #expect(store.tabs.first { $0.name == "One" }!.resolvedTags == ["Food"])
     #expect(store.tags == [])
+  }
+
+  @Test("restoring a deleted tag puts it back everywhere it was, in its place")
+  func restoreCatalogTag() throws {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "One", tags: ["Trip", "Food"])
+    store.newTab()
+    store.setEntries([Entry(id: "e2", value: 2)])
+    store.saveDraft(name: "Two", tags: ["Work"])
+    let sheet = store.newSheet()
+    store.setTags(["Bills", "Trip"], forSheet: sheet)
+    store.renameSheet(id: sheet, to: "Budget")
+    let catalog = store.catalog
+
+    let receipt = try #require(store.removeCatalogTag("Trip"))
+    #expect(receipt.calculations == 1)
+    #expect(receipt.sheetCount == 1)
+    #expect(store.sheet(id: sheet)?.tags == ["Bills"])
+
+    store.restore(receipt)
+    #expect(store.catalog == catalog)
+    #expect(store.tabs.first { $0.name == "One" }!.resolvedTags == ["Trip", "Food"])
+    #expect(store.tabs.first { $0.name == "Two" }!.resolvedTags == ["Work"])
+    #expect(store.sheet(id: sheet)?.tags == ["Bills", "Trip"])
+  }
+
+  @Test("a restored tag goes back on the open tab, saved or not")
+  func restoreTagOnTheOpenTab() throws {
+    let (store, _) = makeStore()
+    // Unsaved, and tagged before it has an id to be filed under.
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.setTags(["Food", "Trip"])
+    var receipt = try #require(store.removeCatalogTag("Trip"))
+    #expect(receipt.calculations == 1)
+    #expect(store.tags == ["Food"])
+    store.restore(receipt)
+    #expect(store.tags == ["Food", "Trip"])
+
+    // Saved and still open: its live tags are the ones that count.
+    store.saveDraft(name: "One")
+    store.setTags(["Trip"])
+    receipt = try #require(store.removeCatalogTag("Trip"))
+    store.restore(receipt)
+    #expect(store.tags == ["Trip"])
+    #expect(store.tabs[0].resolvedTags == ["Trip"])
+
+    // Left since: it goes back on the tab in the archive, not on the new one.
+    receipt = try #require(store.removeCatalogTag("Trip"))
+    store.newTab()
+    store.restore(receipt)
+    #expect(store.tags == [])
+    #expect(store.tabs[0].resolvedTags == ["Trip"])
+  }
+
+  @Test("a tag made again before the undo is not doubled")
+  func restoreTagMadeAgain() throws {
+    let (store, _) = makeStore()
+    store.setEntries([Entry(id: "e1", value: 1)])
+    store.saveDraft(name: "One", tags: ["Trip"])
+    store.newTab()
+
+    let receipt = try #require(store.removeCatalogTag("Trip"))
+    store.addCatalogTag("trip")
+    store.restore(receipt)
+    #expect(store.catalog.filter { $0.lowercased() == "trip" } == ["trip"])
+    #expect(store.tabs[0].resolvedTags == ["trip"])
+  }
+
+  @Test("deleting a tag nothing knows gives no receipt")
+  func removeUnknownTag() {
+    let (store, _) = makeStore()
+    #expect(store.removeCatalogTag("Nope") == nil)
   }
 
   @Test("renaming a catalog tag cascades, and cannot create a duplicate")

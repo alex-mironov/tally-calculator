@@ -24,6 +24,9 @@ struct SheetScreen: View {
   /// Opens the archive as an overlay — the portrait iPad's, as on the
   /// calculator.
   var openSaved: (() -> Void)?
+  /// The sheet has just been deleted from its own menu. This screen is gone
+  /// with it, so the Undo is handed to home, which shows it.
+  var onDeleted: ((UndoOffer) -> Void)?
 
   @Environment(TallyStore.self) private var store
   @Environment(\.theme) private var t
@@ -38,7 +41,6 @@ struct SheetScreen: View {
   @State private var settingsOpen = false
   /// The sheet as text, while the share sheet is up.
   @State private var shared: SharedText?
-  @State private var confirmingDelete = false
 
   /// The name comes from the store, not the model's copy: Rename writes there.
   private var name: String {
@@ -68,16 +70,6 @@ struct SheetScreen: View {
     .sheet(isPresented: $tagsOpen) { TagsSheet(target: .sheet(id)) }
     .sheet(isPresented: $settingsOpen) { SettingsSheet() }
     .sheet(item: $shared) { ActivityView(items: [$0.text]) }
-    .confirmationDialog(
-      "Delete “\(name)”?", isPresented: $confirmingDelete, titleVisibility: .visible
-    ) {
-      Button("Delete", role: .destructive) {
-        Haptic.impact.play()
-        store.deleteSheet(id: id)  // and home is a new calculation
-      }
-    } message: {
-      Text("This can’t be undone.")
-    }
     .onAppear(perform: load)
     // Saved or Settings pushed on top: the cell is finished with, but the
     // sheet is still the open one.
@@ -221,7 +213,16 @@ struct SheetScreen: View {
       layout: layout, filed: store.tabs.count + store.sheets.count,
       openSaved: showSaved, openSettings: { present($settingsOpen) })
     Divider()
-    Button("Delete", systemImage: "trash", role: .destructive) { present($confirmingDelete) }
+    Button("Delete", systemImage: "trash", role: .destructive, action: delete)
+  }
+
+  /// Nothing asks first, as nowhere else does: the sheet goes, home is a new
+  /// calculation, and the toast above its keys puts the sheet back.
+  private func delete() {
+    Haptic.impact.play()
+    let name = name
+    guard let receipt = store.deleteSheet(id: id) else { return }
+    onDeleted?(UndoOffer(text: "Deleted “\(name)”") { [store] in store.restore(receipt) })
   }
 }
 

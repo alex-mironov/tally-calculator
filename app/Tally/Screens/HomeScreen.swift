@@ -18,6 +18,11 @@ struct HomeScreen: View {
 
   @Environment(TallyStore.self) private var store
 
+  /// A sheet deleted from its own menu, while its Undo is on offer. Held here
+  /// because the sheet's screen has gone by then: the calculator that takes
+  /// its place says it, in the toast above its keys.
+  @State private var undo: UndoOffer?
+
   var body: some View {
     // A container that outlives the swap: Saved may be pushed on top as it
     // happens, and the navigation table is attached to this.
@@ -25,15 +30,22 @@ struct HomeScreen: View {
       ScreenBackground()
 
       if let id = store.openSheetID {
-        SheetScreen(id: id, layout: layout, openSaved: openSaved)
+        SheetScreen(id: id, layout: layout, openSaved: openSaved, onDeleted: { undo = $0 })
           .transition(Self.swap)
           .id(id)  // another sheet is another screen, with its own undo
       } else {
-        CalculatorScreen(layout: layout, width: width, openSaved: openSaved)
+        CalculatorScreen(layout: layout, width: width, openSaved: openSaved, restorable: $undo)
           .transition(Self.swap)
       }
     }
     .animation(Motion.flip, value: store.openSheetID)
+    // Five seconds, as every Undo in the app gets (UndoBar).
+    .task(id: undo?.id) {
+      guard let offer = undo else { return }
+      try? await Task.sleep(for: .seconds(5))
+      guard !Task.isCancelled, undo == offer else { return }
+      withAnimation(Motion.toastOut) { undo = nil }
+    }
   }
 
   /// The next document fades in, on the clock a tab swap turns its page on.

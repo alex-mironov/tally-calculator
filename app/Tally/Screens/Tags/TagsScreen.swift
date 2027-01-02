@@ -1,8 +1,10 @@
 // TagsScreen.swift — the tag catalog.
 //
 // Large title, a + that starts a new tag, and search on demand. Edit mode turns
-// each row into an inline rename with a red delete, both of which cascade
-// through every calculation via the store. The list groups Most Used first,
+// each row into an inline rename; a swipe deletes. Both cascade through every
+// calculation and sheet via the store, and a delete can be taken back for a
+// few seconds (UndoBar) — it used to go for good, from everything, on one
+// swipe. The list groups Most Used first,
 // then A–Z, with the system's section index down the trailing edge (★ for Most
 // Used), as tally-tags.jsx's TagSheet draws it.
 //
@@ -49,6 +51,8 @@ struct TagsScreen: View {
   /// Rejected input used to vanish without a word. HIG "Text fields" asks an
   /// app to validate and say when a value can't be used.
   @State private var notice: String?
+  /// The tag just deleted, while its Undo is on offer.
+  @State private var undo: UndoOffer?
 
   @FocusState private var focused: String?
 
@@ -156,6 +160,7 @@ struct TagsScreen: View {
     // to VoiceOver the way Contacts' does. Hidden while a search flattens the
     // list into one unlabelled section, and when there is only one letter.
     .listSectionIndexVisibility(showsIndex ? .visible : .hidden)
+    .undoBar($undo)
     .background { ScreenBackground() }
     .environment(\.editMode, $editMode)
     .navigationTitle("Tags")
@@ -252,11 +257,10 @@ struct TagsScreen: View {
       .listRowBackground(t.card)
       .listRowSeparatorTint(t.line)
       .swipeActions(edge: .trailing) {
-        // Deleting cascades through every calculation that used the tag, which
-        // is why it is destructive rather than a simple list removal.
+        // Deleting cascades through everything that used the tag — which is
+        // why it says how much that was, and can be undone.
         Button(role: .destructive) {
-          Haptic.impact.play()
-          store.removeCatalogTag(name)
+          delete(name)
         } label: {
           Label("Delete", systemImage: "trash")
         }
@@ -327,6 +331,29 @@ struct TagsScreen: View {
     guard isPicker else { return }
     Haptic.select.play()
     apply(applied.contains(name) ? applied.filter { $0 != name } : applied + [name])
+  }
+
+  private func delete(_ name: String) {
+    Haptic.impact.play()
+    guard let receipt = store.removeCatalogTag(name) else { return }
+    withAnimation(Motion.toastIn) {
+      undo = UndoOffer(text: Self.deleted(receipt)) { [store] in store.restore(receipt) }
+    }
+  }
+
+  /// "Deleted “Work” from 2 calculations" — what went, and what it was
+  /// taken off, since that is the part nobody can see from here.
+  static func deleted(_ tag: TallyStore.DeletedTag) -> String {
+    let c = tag.calculations
+    let s = tag.sheetCount
+    let from: String
+    switch (c, s) {
+    case (0, 0): from = ""
+    case (_, 0): from = " from \(c) calculation\(c == 1 ? "" : "s")"
+    case (0, _): from = " from \(s) sheet\(s == 1 ? "" : "s")"
+    default: from = " from \(c + s) in Saved"
+    }
+    return "Deleted “\(tag.name)”\(from)"
   }
 
   private func commitRename(from old: String) {

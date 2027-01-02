@@ -4,8 +4,8 @@
 // A tag strip across the top filters to one tag; search matches names and
 // tags. Every row gets real swipe actions and a real long-press context menu,
 // and "Edit tags" from either opens the tag catalog as a picker sheet for that
-// row (TagsSheet). Deleting a calculation asks first: it is the one thing on
-// this screen that cannot be taken back.
+// row (TagsSheet). Deleting does not ask first: the row goes, and for a few
+// seconds a bar at the foot of the list puts it back (UndoBar).
 //
 // Drawn to tally-saved-r.jsx: the draft card on the soft accent with a Save
 // pill in the call-to-action colours, and an empty state of three ghost cards
@@ -51,10 +51,8 @@ struct SavedScreen: View {
   @State private var renameOpen = false
   /// The saved calculation whose tags are being edited.
   @State private var tagging: TagTarget?
-  /// The calculation waiting on "Delete “X”?".
-  @State private var deleting: TallyKit.Tab?
-  /// The sheet waiting on the same question.
-  @State private var deletingSheet: Sheet?
+  /// The calculation or sheet just deleted, while its Undo is on offer.
+  @State private var undo: UndoOffer?
 
   private var hasDraft: Bool { store.activeID == nil && !store.entries.isEmpty }
 
@@ -103,7 +101,7 @@ struct SavedScreen: View {
                   tab: tab,
                   isOpen: tab.id == store.activeID,
                   onOpen: { open(tab) },
-                  onDelete: { deleting = tab },
+                  onDelete: { delete(tab) },
                   onEditTags: { tagging = .tab(tab.id) }
                 )
               case .sheet(let sheet):
@@ -111,7 +109,7 @@ struct SavedScreen: View {
                   sheet: sheet,
                   isOpen: sheet.id == store.openSheetID,
                   onOpen: { open(sheet) },
-                  onDelete: { deletingSheet = sheet },
+                  onDelete: { delete(sheet) },
                   onEditTags: { tagging = .sheet(sheet.id) }
                 )
               }
@@ -126,6 +124,8 @@ struct SavedScreen: View {
       // Keyed on the filter alone — search is typing, and lands in the frame.
       .animation(Motion.surface, value: filter)
     }
+    // Inside the search field's inset, so the bar sits above the field.
+    .undoBar($undo)
     .background { ScreenBackground() }
     .navigationTitle("Saved")
     .navigationBarTitleDisplayMode(.inline)
@@ -151,33 +151,8 @@ struct SavedScreen: View {
         }
       }
     }
-    .confirmationDialog(
-      deletingSheet.map { "Delete “\($0.name.isEmpty ? "New sheet" : $0.name)”?" } ?? "",
-      isPresented: Binding(get: { deletingSheet != nil }, set: { if !$0 { deletingSheet = nil } }),
-      titleVisibility: .visible,
-      presenting: deletingSheet
-    ) { sheet in
-      Button("Delete", role: .destructive) {
-        Haptic.impact.play()
-        withAnimation(Motion.surface) { store.deleteSheet(id: sheet.id) }
-      }
-    } message: { _ in
-      Text("This can’t be undone.")
-    }
     .sheet(isPresented: $renameOpen) { RenameSheet(name: store.tabName) }
     .sheet(item: $tagging) { TagsSheet(target: $0) }
-    // HIG "Action sheets": confirm a destructive action the user started, and
-    // name what is about to go. The same dialog for the swipe and the menu.
-    .confirmationDialog(
-      deleting.map { "Delete “\(Self.title(of: $0))”?" } ?? "",
-      isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-      titleVisibility: .visible,
-      presenting: deleting
-    ) { tab in
-      Button("Delete", role: .destructive) { delete(tab) }
-    } message: { _ in
-      Text("This can’t be undone.")
-    }
   }
 
   private static func title(of tab: TallyKit.Tab) -> String {
@@ -325,9 +300,26 @@ struct SavedScreen: View {
     }
   }
 
+  // A delete is the swipe or the menu item and nothing more; the bar that
+  // follows names what went, the same for a calculation and a sheet.
+
   private func delete(_ tab: TallyKit.Tab) {
     Haptic.impact.play()
-    withAnimation(Motion.surface) { store.deleteTab(id: tab.id) }
+    let receipt = withAnimation(Motion.surface) { store.deleteTab(id: tab.id) }
+    guard let receipt else { return }
+    offerUndo("Deleted “\(Self.title(of: tab))”") { [store] in store.restore(receipt) }
+  }
+
+  private func delete(_ sheet: Sheet) {
+    Haptic.impact.play()
+    let receipt = withAnimation(Motion.surface) { store.deleteSheet(id: sheet.id) }
+    guard let receipt else { return }
+    let name = sheet.name.isEmpty ? "New sheet" : sheet.name
+    offerUndo("Deleted “\(name)”") { [store] in store.restore(receipt) }
+  }
+
+  private func offerUndo(_ text: String, undo restore: @escaping @MainActor () -> Void) {
+    withAnimation(Motion.toastIn) { undo = UndoOffer(text: text, undo: restore) }
   }
 }
 

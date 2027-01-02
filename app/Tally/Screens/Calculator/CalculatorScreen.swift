@@ -63,6 +63,10 @@ struct CalculatorScreen: View {
    */
   var openSaved: (() -> Void)?
 
+  /// A sheet just deleted from its own menu, which left home here: its Undo
+  /// is said in the toast above the keys. Home keeps it and its clock.
+  var restorable: Binding<UndoOffer?> = .constant(nil)
+
   // ---- the line being typed ----
   /**
    The draft and its note, in an object of their own rather than as `@State`
