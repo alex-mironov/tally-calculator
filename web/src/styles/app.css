@@ -657,16 +657,10 @@ button.tally-row:hover {
   font-weight: 700;
 }
 
-.share-brand .logo {
+.share-brand .brand img {
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  color: var(--on-accent);
 }
 
 .get {

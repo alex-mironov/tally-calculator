@@ -51,14 +51,6 @@ export const Route = createFileRoute('/s/$id')({
   notFoundComponent: ExpiredShare,
 });
 
-const BrandMark = () => (
-  <span className="logo">
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <path d="M3 4.5h10M3 8h10M3 11.5h6" />
-    </svg>
-  </span>
-);
-
 // the design's Apple mark on the "Get the app" pill — Tally is an iPhone app
 const AppleMark = () => (
   <svg viewBox="0 0 814 1000" aria-hidden="true">
@@ -82,7 +74,7 @@ function SharedTab() {
     <div className="share-page">
       <header className="share-brand">
         <a className="brand" href="/">
-          <BrandMark />
+          <img src="/icon.png" alt="" width="32" height="32" />
           Tally
         </a>
         <a className="get" href="/">
